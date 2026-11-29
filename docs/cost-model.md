@@ -157,3 +157,99 @@ ORDER BY a.author_id
 The first plan is the best, at 3,080. An index scan of `authors_pkey` instead
 of the seq scan also costs 1,000 (`authors` is stored in index order), so that
 plan ties with it.
+
+## Queries with LIMIT
+
+With `LIMIT k`, a plan can stop once it has returned `k` rows.
+[ADR 0006](adr/0006-score-limit-where-plans-stop.md) decides these rules and
+explains why each matches PostgreSQL's executor. They apply only to a query
+with a `LIMIT`, and they change no constant, so every level without one costs
+exactly what the rules above say. The engine does not apply them yet, so no
+level has a `LIMIT` until it does.
+
+1. **No stop.** If the query returns `k` rows or fewer, every plan costs what
+   it costs without the limit.
+2. **Read in full.** A sort reads all of its input before it returns a row.
+   So does the hashed input of a hash join, which is the table the step
+   joins, and the inner input of a nested loop. Everything below one of them
+   costs what it costs without the limit.
+3. **A sort for `ORDER BY`** means the whole plan runs. The sort of `n` rows
+   then keeps only the best `k` and costs `n × ⌈log2 min(n, 2k)⌉`. When
+   `n ≤ 2k`, that is the usual `n × ⌈log2 n⌉`.
+4. **The stream.** Any other plan streams from its start. The start is the
+   first scan, or the last sort before a merge join's outer input. Its rows
+   come in the start's order:
+   - storage order for a seq scan;
+   - the index's column, then storage order, for an index scan;
+   - the sort column, then the tables' storage order, for a sort.
+
+   Each later table's matches come in that table's storage order. The plan
+   stops at the **stop**, the `k`-th row of the result in this order.
+   Without `ORDER BY`, every plan streams, and any `k` rows will do.
+
+5. **Up to the stop.** Each operator in the stream costs the rows it touched
+   before the stop, with the constants above. `L'` is the rows its outer
+   input returned before the stop, and `J'` is the rows the join returned
+   before the stop (`k` at the last join).
+
+| Operator in the stream | Cost when the plan stops                                                                                             |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Seq scan (start)       | The table's rows in storage order, up to the stop's row of that table                                                |
+| Index scan (start)     | `4 ×`, or `1 ×` in index order, the index matches up to that row                                                     |
+| Hash join              | `L' + R`, with `R` hashed in full                                                                                    |
+| Nested loop            | `(L' − 1) × R + p`, where `p` is the stop's row's place among the inner rows in storage order                        |
+| Index nested loop      | `4 × (L' + fetched')`, the rows fetched up to the stop's row                                                         |
+| Merge join             | `L' + R'`, where `R'` is the inner rows with a join value up to the stop's, and the inner scan reads up to there too |
+| Every join             | `+ J'`                                                                                                               |
+
+The level file holds the true counts that these rules need for every join
+order and start ([ADR 0006](adr/0006-score-limit-where-plans-stop.md),
+rule 8). A plan never costs more with a limit than without.
+
+### Worked example with LIMIT
+
+```sql
+SELECT order_id, created_at
+FROM orders
+WHERE status = 'refunded'
+ORDER BY created_at
+LIMIT 10
+```
+
+- `orders`: 100,000 rows in no particular order, with indexes
+  `orders_created_at_idx` on `created_at` and `orders_status_idx` on `status`.
+- 1,000 orders are refunded, and they are the 1,000 newest. In `created_at`
+  order, the refunds are entries 99,001 to 100,000 of the index, so the tenth
+  refund is entry 99,010.
+
+**Index scan of `orders_created_at_idx`, which stops at the tenth refund:**
+
+| Operator                                                                              |                 Cost |
+| ------------------------------------------------------------------------------------- | -------------------: |
+| Index scan `orders_created_at_idx`, 99,010 entries (not stored in `created_at` order) | 4 × 99,010 = 396,040 |
+| Sort: none, the index returns `created_at` order                                      |                    0 |
+| **Total**                                                                             |          **396,040** |
+
+**Index scan of `orders_status_idx`, then a sort for `ORDER BY`:**
+
+| Operator                                               |                      Cost |
+| ------------------------------------------------------ | ------------------------: |
+| Index scan `orders_status_idx`, all 1,000 refunds      |         4 × 1,000 = 4,000 |
+| Sort for `ORDER BY`, keeping the best 10 of 1,000 rows | 1,000 × ⌈log2 20⌉ = 5,000 |
+| **Total**                                              |                 **9,000** |
+
+**Seq scan, then a sort for `ORDER BY`:**
+
+| Operator                                               |                      Cost |
+| ------------------------------------------------------ | ------------------------: |
+| Seq scan `orders`                                      |                   100,000 |
+| Sort for `ORDER BY`, keeping the best 10 of 1,000 rows | 1,000 × ⌈log2 20⌉ = 5,000 |
+| **Total**                                              |               **105,000** |
+
+The second plan is the best, at 9,000. A planner that assumes the refunds are
+spread evenly through the index expects the first plan to find ten of them in
+about 1,000 entries, for a cost near 4,000. If they were spread evenly, it
+would win. Here they all sit at the far end, so it costs 44 times the best.
+
+Without the limit, the three plans cost 400,000, 14,000 (a full sort costs
+1,000 × 10) and 110,000.
