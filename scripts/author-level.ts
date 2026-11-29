@@ -19,10 +19,10 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { format, resolveConfig } from 'prettier';
-import { measure } from '../authoring/counts.ts';
+import { measure, measureStops } from '../authoring/counts.ts';
 import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
-import { levelSql, query } from '../authoring/query.ts';
+import { levelSql, query, scoring } from '../authoring/query.ts';
 import { applySettingsSql, checkSettings, showSettingsSql } from '../authoring/settings.ts';
 import { parseSpec } from '../authoring/spec.ts';
 import { afterAnalyzeSql, loadSql, quote } from '../authoring/sql.ts';
@@ -79,18 +79,34 @@ try {
     psql(['-f', join(dir, 'after-analyze.sql')]);
 
     const columns = statsColumns(spec);
+    const explain = json(`EXPLAIN (FORMAT JSON) ${levelSql(spec)}`);
+    const count = (sql: string): number => Number(run(sql));
+    const counted = measure(query(spec), count);
+    // With a LIMIT, the counts up to each stop (ADR 0006, rule 8).
+    const cardinalities =
+      spec.level.limit === undefined
+        ? counted
+        : {
+            ...counted,
+            stops: measureStops(scoring(spec, counted), query(spec), { count, json }),
+          };
     const level = writeLevel(spec, {
       version,
       settings,
       stats: columns.length === 0 ? null : json(statsSql(columns)),
-      explain: json(`EXPLAIN (FORMAT JSON) ${levelSql(spec)}`),
-      cardinalities: measure(query(spec), (sql) => Number(run(sql))),
+      explain,
+      cardinalities,
     });
     const options = { ...(await resolveConfig(target.level)), filepath: target.level };
     writeFileSync(target.level, await format(JSON.stringify(level), options));
     console.log(
       `author-level: wrote ${target.level} (best ${String(level.costs.best)}, PostgreSQL ${String(level.costs.optimizer)}).`,
     );
+    if (spec.level.limit !== undefined) {
+      // What PostgreSQL's plan really read before the limit stopped it, to
+      // compare with the level's stops.
+      console.log(run(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ${levelSql(spec)}`));
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

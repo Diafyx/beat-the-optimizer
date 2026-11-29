@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Cardinalities, Level } from '../src/engine/level.ts';
+import type { Cardinalities, Level, Scoring } from '../src/engine/level.ts';
 import { validateLevel } from '../src/engine/validate.ts';
-import { measure, type Query } from './counts.ts';
+import { measure, measureStops, type Query } from './counts.ts';
 
 const example = JSON.parse(
   readFileSync(new URL('../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
@@ -205,5 +205,129 @@ describe('measure', () => {
     expect(() => measure(one, () => rows)).toThrow(
       `SELECT count(*) FROM "orders" WHERE "orders"."amount" >= 50 AND "orders"."status" IN ('paid', 'o''k') returned ${String(rows)}, which is not a row count`,
     );
+  });
+});
+
+describe('measureStops (ADR 0006, rule 8)', () => {
+  /** t: 10 rows in no order, an index on v, `WHERE v <= 5 ORDER BY v LIMIT 2`. */
+  const single: Query = {
+    tables: [
+      {
+        name: 't',
+        filters: [{ column: 'v', op: '<=', value: 5 }],
+        indexes: [{ name: 't_v_idx', column: 'v' }],
+      },
+    ],
+    joins: [],
+  };
+  const scoringOf = (query: Query, limit?: number): Scoring => ({
+    tables: query.tables.map(({ name, indexes }) => ({
+      name,
+      rows: 10,
+      storedOrder: null,
+      indexes,
+    })),
+    joins: query.joins,
+    orderBy: { table: 't', column: 'v' },
+    ...(limit === undefined ? {} : { limit }),
+    cardinalities: measure(query, () => 10),
+  });
+  /** Runs measureStops, answering the stop query with `stop` and each count with its position. */
+  function stops(query: Query, scoring: Scoring, stop: unknown) {
+    const sql: string[] = [];
+    const json: string[] = [];
+    const result = measureStops(scoring, query, {
+      count: (text) => sql.push(text),
+      json: (text) => {
+        json.push(text);
+        return stop;
+      },
+    });
+    return { sql, json, result };
+  }
+
+  it('measures nothing without a limit', () => {
+    expect(stops(single, scoringOf(single), {}).result).toEqual([]);
+  });
+
+  it('finds the stop in stream order, then counts each operator up to it', () => {
+    const { sql, json, result } = stops(single, scoringOf(single, 2), { k: 1, c0: '(0,7)' });
+    // Only the index scan returns v order; the seq scan needs a sort and reads everything.
+    expect(json).toEqual([
+      'SELECT row_to_json(stop) FROM (SELECT "t"."v" AS k, "t".ctid::text AS c0 FROM "t" WHERE true AND "t"."v" <= 5 ORDER BY "t"."v", "t".ctid OFFSET 1 LIMIT 1) AS stop',
+    ]);
+    expect(sql).toEqual([
+      `SELECT count(*) FROM "t" WHERE "t"."v" <= 5 AND ("t"."v", "t".ctid) <= (1, '(0,7)'::tid)`,
+    ]);
+    // The index condition and the filter are the same, so one query counts both.
+    expect(result).toEqual([
+      {
+        order: ['t'],
+        start: {
+          kind: 'scan',
+          scan: { table: 't', access: 'index', index: 't_v_idx' },
+          scanned: 1,
+        },
+        rows: [1],
+        steps: [],
+      },
+    ]);
+  });
+
+  it('counts the joined table up to the stop, for every join method', () => {
+    const two: Query = {
+      tables: [
+        { name: 't', filters: [], indexes: [] },
+        {
+          name: 'u',
+          filters: [{ column: 'w', op: '<=', value: 3 }],
+          indexes: [{ name: 'u_t_v_idx', column: 't_v' }],
+        },
+      ],
+      joins: [{ left: { table: 't', column: 'v' }, right: { table: 'u', column: 't_v' } }],
+    };
+    const scoring: Scoring = {
+      ...scoringOf(two, 2),
+      tables: [
+        { name: 't', rows: 10, storedOrder: 'v', indexes: [] },
+        { name: 'u', rows: 10, storedOrder: null, indexes: [{ name: 'u_t_v_idx', column: 't_v' }] },
+      ],
+      orderBy: null,
+    };
+    const { sql, json, result } = stops(two, scoring, { c0: '(0,3)', c1: '(1,2)', v0: 4, k: 4 });
+    expect(json[0]).toBe(
+      'SELECT row_to_json(stop) FROM (SELECT "t".ctid::text AS c0, "u".ctid::text AS c1, "u"."t_v" AS v0 FROM "t", "u" WHERE true AND "t"."v" = "u"."t_v" AND "u"."w" <= 3 ORDER BY "t".ctid, "u".ctid OFFSET 1 LIMIT 1) AS stop',
+    );
+    expect(sql).toEqual(
+      expect.arrayContaining([
+        // The seq scan of t, in storage order.
+        `SELECT count(*) FROM "t" WHERE "t".ctid <= '(0,3)'::tid`,
+        // The join's rows up to the stop.
+        `SELECT count(*) FROM "t", "u" WHERE "t"."v" = "u"."t_v" AND "u"."w" <= 3 AND ("t".ctid, "u".ctid) <= ('(0,3)'::tid, '(1,2)'::tid)`,
+        // An index nested loop's lookups, before u's filter.
+        `SELECT count(*) FROM "t", "u" WHERE "t"."v" = "u"."t_v" AND ("t".ctid, "u".ctid) <= ('(0,3)'::tid, '(1,2)'::tid)`,
+        // The nested loop's place among u's rows.
+        `SELECT count(*) FROM "u" WHERE "u"."w" <= 3 AND "u".ctid <= '(1,2)'::tid`,
+        // The merge join's inner input, up to the stop's join value.
+        `SELECT count(*) FROM "u" WHERE "u"."w" <= 3 AND "u"."t_v" <= 4`,
+        `SELECT count(*) FROM "u" WHERE "u"."t_v" <= 4`,
+      ]),
+    );
+    const first = result[0];
+    expect(first?.steps[0]?.merge).toMatchObject({ scanned: null });
+    expect(first?.steps[0]?.fetched.map(({ index }) => index)).toEqual(['u_t_v_idx']);
+  });
+
+  it.each<[string, unknown, string]>([
+    ['no row', null, 'did not return the stop'],
+    ['a list', [], 'did not return the stop'],
+    [
+      'a value that is not a number or a string',
+      { k: true, c0: '(0,1)' },
+      'The stop query returned true for k',
+    ],
+    ['a missing value', { k: 1 }, 'The stop query returned undefined for c0'],
+  ])('fails when the stop query returns %s', (_, stop, message) => {
+    expect(() => stops(single, scoringOf(single, 2), stop)).toThrow(message);
   });
 });

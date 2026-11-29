@@ -1,0 +1,223 @@
+{
+  "format": 2,
+  "id": "first-small-orders",
+  "title": "The first small orders",
+  "story": [
+    "A hand-written example of a level with a LIMIT. It is not one of the game's levels.",
+    "List five small orders from tier 1 customers, in customer order."
+  ],
+  "sql": "SELECT customers.customer_id, orders.order_id\nFROM customers\nJOIN orders ON orders.customer_id = customers.customer_id\nWHERE customers.tier <= 1\n  AND orders.amount <= 20\nORDER BY customers.customer_id\nLIMIT 5",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 30,
+      "filter": "tier <= 1",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "tier", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "orders",
+      "rows": 300,
+      "filter": "amount <= 20",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_customer_id_idx", "column": "customer_id" },
+        { "name": "orders_amount_idx", "column": "amount" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": { "table": "customers", "column": "customer_id" },
+  "limit": 5,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 24,
+        "indexes": [{ "index": "customers_pkey", "matched": 30 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 59,
+        "indexes": [
+          { "index": "orders_customer_id_idx", "matched": 300 },
+          { "index": "orders_amount_idx", "matched": 59 }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 41 }],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 222 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 59 }
+    ],
+    "stops": [
+      {
+        "order": ["customers", "orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "customers", "access": "seq" },
+          "scanned": 9
+        },
+        "rows": [5, 5],
+        "steps": [
+          {
+            "table": "orders",
+            "fetched": [{ "index": "orders_customer_id_idx", "fetched": 37 }],
+            "place": 5,
+            "merge": {
+              "rows": 16,
+              "scanned": null,
+              "indexes": [{ "index": "orders_customer_id_idx", "matched": 101 }]
+            }
+          }
+        ]
+      },
+      {
+        "order": ["customers", "orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "customers", "access": "index", "index": "customers_pkey" },
+          "scanned": 9
+        },
+        "rows": [5, 5],
+        "steps": [
+          {
+            "table": "orders",
+            "fetched": [{ "index": "orders_customer_id_idx", "fetched": 37 }],
+            "place": 5,
+            "merge": {
+              "rows": 16,
+              "scanned": null,
+              "indexes": [{ "index": "orders_customer_id_idx", "matched": 101 }]
+            }
+          }
+        ]
+      },
+      {
+        "order": ["orders", "customers"],
+        "start": { "kind": "sort", "before": "customers" },
+        "rows": [16, 5],
+        "steps": [
+          {
+            "table": "customers",
+            "fetched": [{ "index": "customers_pkey", "fetched": 16 }],
+            "place": 5,
+            "merge": {
+              "rows": 5,
+              "scanned": 9,
+              "indexes": [{ "index": "customers_pkey", "matched": 9 }]
+            }
+          }
+        ]
+      },
+      {
+        "order": ["orders", "customers"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_customer_id_idx" },
+          "scanned": 95
+        },
+        "rows": [16, 5],
+        "steps": [
+          {
+            "table": "customers",
+            "fetched": [{ "index": "customers_pkey", "fetched": 16 }],
+            "place": 5,
+            "merge": {
+              "rows": 5,
+              "scanned": 9,
+              "indexes": [{ "index": "customers_pkey", "matched": 9 }]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_customer_id_idx" },
+      "steps": [{ "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }]
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 5,
+      "estimatedCost": 3.73,
+      "children": [
+        {
+          "nodeType": "Nested Loop",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 47,
+          "estimatedCost": 32.57,
+          "children": [
+            {
+              "nodeType": "Index Scan",
+              "relation": "orders",
+              "index": "orders_customer_id_idx",
+              "estimatedRows": 59,
+              "estimatedCost": 21.38,
+              "children": []
+            },
+            {
+              "nodeType": "Memoize",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 1,
+              "estimatedCost": 0.37,
+              "children": [
+                {
+                  "nodeType": "Index Scan",
+                  "relation": "customers",
+                  "index": "customers_pkey",
+                  "estimatedRows": 1,
+                  "estimatedCost": 0.36,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 182,
+    "optimizer": 513,
+    "bestPlan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [{ "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" }]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}

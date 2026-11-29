@@ -161,6 +161,21 @@ export interface Costs {
   readonly bestPlan: Plan;
 }
 
+/** A table as the cost model reads it. */
+export type ScoredTable = Pick<Table, 'name' | 'rows' | 'storedOrder' | 'indexes'>;
+
+/**
+ * What the cost model reads from a level: enough to score any plan, before
+ * the level file has its text, its statistics or PostgreSQL's plan.
+ */
+export interface Scoring {
+  readonly tables: readonly ScoredTable[];
+  readonly joins: readonly JoinPredicate[];
+  readonly orderBy: ColumnRef | null;
+  readonly limit?: number;
+  readonly cardinalities: Cardinalities;
+}
+
 export interface Level {
   /** 2 when the query has a LIMIT, else 1. */
   readonly format: 1 | 2;

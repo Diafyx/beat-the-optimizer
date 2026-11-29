@@ -81,6 +81,8 @@ export interface LevelSpec {
   readonly filters: readonly (Filter & { readonly table: string })[];
   readonly joins: readonly JoinPredicate[];
   readonly orderBy: ColumnRef | null;
+  /** The query's LIMIT, if it has one (ADR 0006). */
+  readonly limit?: number;
   readonly locks: readonly Lock[];
   /** The columns whose statistics the player is shown. */
   readonly stats: readonly ColumnRef[];

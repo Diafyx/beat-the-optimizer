@@ -15,8 +15,14 @@ export const EXAMPLE: Target = {
   level: 'authoring/fixtures/example-level.json',
 };
 
+/** The example with a LIMIT, whose stops a test also measures on its rows. */
+export const LIMIT_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/limit-spec.yaml',
+  level: 'authoring/fixtures/limit-level.json',
+};
+
 /**
- * What `npm run author-level` writes: the example, then `levels/<name>.json`
+ * What `npm run author-level` writes: the examples, then `levels/<name>.json`
  * for each `levels/specs/<name>.yaml`. Throws if it was given arguments, or
  * if a level file in `levels/` has no spec, since the drift check could not
  * regenerate it.
@@ -35,7 +41,7 @@ export function authoringTargets(
   if (orphans.length > 0) {
     throw new Error(`These level files have no spec in levels/specs/: ${orphans.join(', ')}`);
   }
-  return [EXAMPLE, ...targets];
+  return [EXAMPLE, LIMIT_EXAMPLE, ...targets];
 }
 
 /** `attempt()`, retried after `wait()` until it returns or has thrown `times` times. */

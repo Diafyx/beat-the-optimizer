@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+# A small spec with a LIMIT, for the tests: integer columns only, so a test can
+# measure its stops on the generated rows and compare them with what
+# PostgreSQL measured (authoring/stops-check.test.ts). Real level specs are in
+# levels/specs/.
+seed: 11
+tables:
+  - name: customers
+    rows: 30
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: tier
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 4 }
+            - { value: 2, weight: 1 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 300
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 100 }
+    indexes:
+      - { name: orders_customer_id_idx, column: customer_id }
+      - { name: orders_amount_idx, column: amount }
+afterAnalyze: []
+level:
+  id: first-small-orders
+  title: The first small orders
+  story:
+    - A hand-written example of a level with a LIMIT. It is not one of the game's levels.
+    - List five small orders from tier 1 customers, in customer order.
+  select:
+    - { table: customers, column: customer_id }
+    - { table: orders, column: order_id }
+  filters:
+    - { table: customers, column: tier, op: '<=', value: 1 }
+    - { table: orders, column: amount, op: '<=', value: 20 }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  orderBy: { table: customers, column: customer_id }
+  limit: 5
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.

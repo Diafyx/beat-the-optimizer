@@ -327,11 +327,14 @@ describe('neededStops', () => {
     expect(first).toEqual({
       order: ['t0', 't1'],
       start: { kind: 'scan', scan: { table: 't0', access: 'seq' } },
+      startColumn: null,
       most: { scanned: 4, rows: 4 },
       steps: [
         {
           table: 't1',
           outer: ['t0'],
+          column: 'ref',
+          outerColumn: { table: 't0', column: 'id' },
           indexes: ['t1_ref_idx'],
           merge: true,
           storedInOrder: true,

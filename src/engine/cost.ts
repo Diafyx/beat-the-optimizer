@@ -13,11 +13,12 @@ import type {
   Level,
   Plan,
   Scan,
+  ScoredTable,
+  Scoring,
   Step,
   Stop,
   StopStart,
   StopStep,
-  Table,
 } from './level.ts';
 import { ceilLog2 } from './math.ts';
 
@@ -136,6 +137,8 @@ interface ScanResult {
   readonly rows: number;
   /** The column the output is in order of, or null. */
   readonly order: string | null;
+  /** An index scan's column; null for a seq scan. */
+  readonly indexColumn: ColumnRef | null;
 }
 
 /** A step of a plan, checked and with its sorts known, before it is costed. */
@@ -175,13 +178,19 @@ export type StreamStart =
 export interface Stream {
   readonly order: readonly string[];
   readonly start: StreamStart;
+  /**
+   * The column the stream's order begins with: an index scan's column, or a
+   * sort's; null for a seq scan, whose order is storage order (rule 3).
+   */
+  readonly startColumn: ColumnRef | null;
   /** The index in plan.steps of the first step in the stream. */
   readonly from: number;
-  /** Each step in the stream: the table it joins, after `outer`, on `column`. */
+  /** Each step in the stream: the table it joins after `outer`, on `outerColumn` = `column`. */
   readonly steps: readonly {
     readonly table: string;
     readonly outer: readonly string[];
     readonly column: string;
+    readonly outerColumn: ColumnRef;
   }[];
   /** The steps of the stream, counted from `from`, that a merge join reads. */
   readonly merges: readonly number[];
@@ -215,10 +224,14 @@ function streamOf(plan: Plan, shape: Shape): Stream | null {
       sorted === -1
         ? { kind: 'scan', scan: plan.first }
         : { kind: 'sort', before: at(shape.steps, sorted).table },
+    startColumn: sorted === -1 ? shape.first.indexColumn : at(shape.steps, sorted).left,
     from,
-    steps: shape.steps
-      .slice(from)
-      .map(({ table, outer, right }) => ({ table, outer, column: right.column })),
+    steps: shape.steps.slice(from).map(({ table, outer, left, right }) => ({
+      table,
+      outer,
+      column: right.column,
+      outerColumn: left,
+    })),
     merges: shape.steps.flatMap(({ step }, i) =>
       step.join === 'merge' && i >= from ? [i - from] : [],
     ),
@@ -238,9 +251,9 @@ class PlanCoster {
   private readonly operators: Operator[] = [];
   private readonly equal = new EqualColumns();
   private total = 0;
-  private readonly level: Level;
+  private readonly level: Scoring;
 
-  constructor(level: Level) {
+  constructor(level: Scoring) {
     this.level = level;
   }
 
@@ -455,11 +468,11 @@ class PlanCoster {
     return order !== null && this.equal.of(order).has(key(column));
   }
 
-  private table(name: string): Table {
+  private table(name: string): ScoredTable {
     return find(this.level.tables, (table) => table.name === name, `table ${name}`);
   }
 
-  private index(table: Table, name: string): Index {
+  private index(table: ScoredTable, name: string): Index {
     return find(table.indexes, (index) => index.name === name, `index ${name} on ${table.name}`);
   }
 
@@ -493,6 +506,7 @@ class PlanCoster {
         operator: { kind: 'seqScan', table: table.name, rows, cost: table.rows },
         rows,
         order: table.storedOrder === null ? null : `${table.name}.${table.storedOrder}`,
+        indexColumn: null,
       };
     }
 
@@ -514,6 +528,7 @@ class PlanCoster {
       },
       rows,
       order: `${table.name}.${index.column}`,
+      indexColumn: { table: table.name, column: index.column },
     };
   }
 }
@@ -526,7 +541,7 @@ function stopped(scan: ScanResult, read: number, rows: number): Operator {
 }
 
 /** The cost of a plan for a level, per operator and in total. */
-export function planCost(level: Level, plan: Plan): PlanCost {
+export function planCost(level: Scoring, plan: Plan): PlanCost {
   return new PlanCoster(level).cost(plan);
 }
 
@@ -534,6 +549,6 @@ export function planCost(level: Level, plan: Plan): PlanCost {
  * The stream a LIMIT would stop `plan` in, or null if the plan sorts for
  * ORDER BY and so reads everything (ADR 0006, rules 2 and 3).
  */
-export function planStream(level: Level, plan: Plan): Stream | null {
+export function planStream(level: Scoring, plan: Plan): Stream | null {
   return new PlanCoster(level).stream(plan);
 }

@@ -19,6 +19,8 @@ import type {
   Table,
 } from '../../src/engine/level.ts';
 import { ceilLog2 } from '../../src/engine/math.ts';
+import { generate } from '../../authoring/generate.ts';
+import type { Spec } from '../../authoring/spec.ts';
 import { joinPredicate, planCost } from '../../src/engine/cost.ts';
 import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
 import { neededStops, type NeededStop } from '../../src/engine/stops.ts';
@@ -590,4 +592,43 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
   for (let taken = 0; taken < limit && rows.next().done !== true; taken += 1);
   const costs = slots.costs;
   return { costs, total: costs.reduce((sum, cost) => sum + cost, 0) };
+}
+
+/**
+ * The rows a level spec generates, as a dataset. Its columns must be integers,
+ * and its filters `<=` on a column, which is all this measurer knows.
+ */
+export function datasetOf(spec: Spec): Dataset {
+  const data = generate(spec);
+  const { filters, joins, orderBy, limit } = spec.level;
+  return {
+    tables: spec.tables.map((table, i) => ({
+      name: table.name,
+      columns: data[i]?.columns ?? [],
+      rows: (data[i]?.rows ?? []).map((row) =>
+        row.map((value) => {
+          if (typeof value !== 'number')
+            throw new Error(`${table.name} has a value that is not a number`);
+          return value;
+        }),
+      ),
+      storedOrder: table.order === 'shuffled' ? null : table.order,
+      indexes: table.indexes.map(({ name, column }) => ({ name, column })),
+      filters: filters
+        .filter((filter) => filter.table === table.name)
+        .map((filter) => {
+          if (
+            filter.op !== '<=' ||
+            filter.expression !== undefined ||
+            typeof filter.value !== 'number'
+          ) {
+            throw new Error(`The filter on ${table.name}.${filter.column} is not <= a number`);
+          }
+          return { column: filter.column, atMost: filter.value };
+        }),
+    })),
+    joins,
+    orderBy,
+    ...(limit === undefined ? {} : { limit }),
+  };
 }
