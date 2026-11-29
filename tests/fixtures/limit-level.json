@@ -1,0 +1,118 @@
+{
+  "format": 2,
+  "id": "example-ten-refunds",
+  "title": "The first ten refunds",
+  "story": [
+    "A hand-written example of a level with LIMIT, from docs/cost-model.md. It is not one of the game's levels.",
+    "Support wants the first ten refunds, in date order."
+  ],
+  "sql": "SELECT order_id, created_at FROM orders WHERE status = 'refunded' ORDER BY created_at LIMIT 10",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 100000,
+      "filter": "status = 'refunded'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        {
+          "name": "created_at",
+          "type": "date",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 365,
+            "mostCommon": [],
+            "histogram": ["2026-01-01", "2026-04-01", "2026-07-01", "2026-10-01", "2026-12-31"],
+            "correlation": 0.01
+          }
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "shipped", "frequency": 0.9 },
+              { "value": "cancelled", "frequency": 0.09 },
+              { "value": "refunded", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.02
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "orders_created_at_idx", "column": "created_at" },
+        { "name": "orders_status_idx", "column": "status" }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": { "table": "orders", "column": "created_at" },
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 1000,
+        "indexes": [
+          { "index": "orders_created_at_idx", "matched": 100000 },
+          { "index": "orders_status_idx", "matched": 1000 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "stops": [
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_created_at_idx" },
+          "scanned": 99010
+        },
+        "rows": [10],
+        "steps": []
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {},
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_created_at_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 393.2,
+      "children": [
+        {
+          "nodeType": "Index Scan",
+          "relation": "orders",
+          "index": "orders_created_at_idx",
+          "estimatedRows": 1000,
+          "estimatedCost": 39320.4,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 9000,
+    "optimizer": 396040,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_status_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL guessed that the refunds were spread evenly through orders_created_at_idx, so walking it in date order would find ten of them in about 1,000 entries.",
+    "They are the 1,000 newest orders. The walk read 99,010 entries to find ten, while reading the 1,000 refunds through orders_status_idx and keeping the best ten cost 9,000."
+  ]
+}

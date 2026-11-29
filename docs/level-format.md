@@ -2,7 +2,8 @@
 
 A level is one JSON file. It is the contract between the authoring pipeline,
 which writes it, the engine, which scores plans with it, and the app, which
-shows it. This page describes format 1. The JSON Schema is
+shows it. This page describes formats 1 and 2. Format 2 is format 1 plus a
+`LIMIT` ([Queries with LIMIT](#queries-with-limit)). The JSON Schema is
 [`schema/level.schema.json`](../schema/level.schema.json) (draft 2020-12), and
 [`tests/fixtures/example-level.json`](../tests/fixtures/example-level.json) is
 a hand-written example. The cost model that uses these numbers is in
@@ -22,7 +23,8 @@ decoder:
   (`^[a-z_][a-z0-9_]*$`).
 
 Every object rejects unknown fields. A change that old readers cannot ignore
-raises `format`.
+raises `format`. A level without a `LIMIT` stays format 1, byte for byte, so
+only the levels that use the new fields need a reader of format 2.
 
 ## What the player sees and what stays hidden
 
@@ -42,7 +44,7 @@ reads it.
 
 | Field           | Type                       | Meaning                                                            |
 | --------------- | -------------------------- | ------------------------------------------------------------------ |
-| `format`        | `1`                        | Format version                                                     |
+| `format`        | `1` or `2`                 | Format version: `2` exactly when the query has a `LIMIT`           |
 | `id`            | string                     | Stable slug, such as `one-customer`; never changes after release   |
 | `title`         | string                     | Shown as the level's name                                          |
 | `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                   |
@@ -50,6 +52,7 @@ reads it.
 | `tables`        | array of 1 to 3 tables     | The tables the query reads, in the order the app lists them        |
 | `joins`         | array of join predicates   | Equality predicates between tables; empty for one table            |
 | `orderBy`       | column reference or `null` | The query's `ORDER BY` column, ascending                           |
+| `limit`         | integer, 1 or more         | Format 2 only: the query's `LIMIT`                                 |
 | `locks`         | array of locks             | Choices the level makes for the player                             |
 | `cardinalities` | object                     | True row counts the cost model needs (hidden)                      |
 | `optimizer`     | object                     | PostgreSQL's plan, version and settings (hidden)                   |
@@ -125,6 +128,7 @@ True row counts, measured on the generated data. The engine never estimates.
 | `scans`   | `{ table, filtered, indexes }` | Rows left after the table's filter; for each index, `matched` is the rows the index condition matches, or all rows if no predicate is on that column |
 | `joins`   | `{ tables, rows }`             | Rows in the join of these tables with all their predicates, whatever the plan                                                                        |
 | `lookups` | `{ outer, index, fetched }`    | Rows an index nested loop fetches through `index` for the rows of the `outer` tables, before the inner table's filter                                |
+| `stops`   | stop                           | Format 2 only: the counts of each stream a plan can stop in, up to its stop ([Queries with LIMIT](#queries-with-limit))                              |
 
 Sets of tables are listed in any order and mean the same set.
 
@@ -137,6 +141,51 @@ Sets of tables are listed in any order and mean the same set.
 - `fetched`: the `outer` tables with their join predicates and filters, joined
   to the inner table by the predicate the index is on, without the inner
   table's filters.
+
+### Queries with LIMIT
+
+With `LIMIT k`, a plan can stop once it has returned `k` rows.
+[ADR 0006](adr/0006-score-limit-where-plans-stop.md) decides how such a plan is
+scored, and [cost-model.md](cost-model.md#queries-with-limit) has the rules.
+They need counts up to the **stop**, the `k`-th row of the query's result in
+the order a plan streams it.
+
+A plan streams from its start: its first scan, or the last sort before a
+merge join's outer input. All plans with the same join order and the same
+start stop at the same row, so `stops` holds one entry for each pair of a join
+order and a start that some plan stops in. A plan that sorts for `ORDER BY`
+never stops early, and a query that returns fewer than `k` rows never stops,
+so then `stops` is empty.
+
+| Field   | Type                                                            | Meaning                                                                                                     |
+| ------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `order` | array of table names                                            | The join order: every table, in the order a plan joins them                                                 |
+| `start` | `{ kind: "scan", scan, scanned }` or `{ kind: "sort", before }` | The first scan and the rows it reads before the stop, or the sort before the merge join that joins `before` |
+| `rows`  | array of integers                                               | The rows the start, then each join after it, return before the stop; the last is `k`                        |
+| `steps` | array of steps                                                  | One per join after the start: each table after the first, or from `before` on                               |
+
+`scanned` counts table rows for a seq scan, and index matches for an index
+scan. Each step has:
+
+| Field     | Type                          | Meaning                                                                                                                    |
+| --------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `table`   | table name                    | The table the step joins                                                                                                   |
+| `fetched` | array of `{ index, fetched }` | For each index on the step's join column, the rows an index nested loop fetches before the stop, before the table's filter |
+| `place`   | integer                       | The stop row's place among the table's filtered rows, in storage order, for a nested loop                                  |
+| `merge`   | object or `null`              | A merge join's counts, or `null` when no plan reads this step with a merge join without sorting it first                   |
+
+A step's `merge` counts the table up to the stop's join value, all rows with
+that value included:
+
+| Field     | Type                          | Meaning                                                                      |
+| --------- | ----------------------------- | ---------------------------------------------------------------------------- |
+| `rows`    | integer                       | The table's filtered rows                                                    |
+| `scanned` | integer or `null`             | The table's rows, if it is stored in order of the join column; `null` if not |
+| `indexes` | array of `{ index, matched }` | The matches of each index on the join column                                 |
+
+`neededStops` in [`src/engine/stops.ts`](../src/engine/stops.ts) lists the
+stops a level needs and what each count can be at most. ADR 0006 (rule 8) says
+how each count is measured; the authoring pipeline does not measure them yet.
 
 ### Optimizer
 
@@ -197,7 +246,12 @@ in `levels/` (or on the files given, as in
 4. `cardinalities` is complete: a `scans` entry for every table, with every
    index; a `joins` entry for every connected set of two or more tables; a
    `lookups` entry for every connected set of tables and every index on the
-   joining column of a table that the set can be joined to.
+   joining column of a table that the set can be joined to. With a `LIMIT`,
+   `stops` has exactly the stops that `neededStops` lists, each with a step
+   for every join after its start, a row count for its start and each step, a
+   `fetched` entry for every index on each step's join column, and `merge`
+   counts exactly where a plan reads them. `merge.scanned` is a number exactly
+   when the table is stored in order of the join column.
 5. Every plan in the file is valid: each table once, each step joined by a
    predicate to an earlier table, and an index nested loop's index on that
    predicate's column of the new table.
@@ -207,6 +261,10 @@ in `levels/` (or on the files given, as in
    player can always match it.
 8. `optimizer.explain` names the same tables (`relation`) and indexes as
    `optimizer.plan`.
+9. Every count in `stops` is at most the same count without the limit (the
+   table's rows, its index matches, its filtered rows, the rows of a join, or
+   a lookup's `fetched`). Every count is at least 1, since the stop's own row
+   is among the rows it counts. The last row count is the limit.
 
 Rule 6 needs rules 1 to 5, so validation recomputes the costs only when they
 pass.

@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-11-29
+- Amended: 2026-11-29, in rules 1 and 8. A query that returns exactly `k`
+  rows also stops, at its last row, as PostgreSQL's Limit does. Testing the
+  engine against a row-by-row run showed it (#138).
 
 ## Context
 
@@ -33,8 +36,10 @@ PostgreSQL's Limit node asks its input for one row at a time. After the
 where it is. Under `LIMIT k`, a plan costs the rows each of its operators
 touched up to that moment, with ADR 0002's constants.
 
-If the query returns `k` rows or fewer, nothing stops. Every plan then costs
-what it would cost without the limit.
+If the query returns fewer than `k` rows, nothing stops. Every plan then
+costs what it would cost without the limit. A query that returns exactly `k`
+rows stops at its last row, because the Limit does not ask for a row after
+the `k`-th. So the operators below it never read what comes after that row.
 
 Example: `SELECT order_id FROM orders WHERE status = 'refunded' LIMIT 10` by a
 seq scan. The tenth refund is the 4,210th row in storage order, so the scan
@@ -197,7 +202,7 @@ PostgreSQL. The game scores the rows touched, not which rows come back.
 
 ### 8. The counts a level file needs
 
-Suppose a level has `LIMIT k`, and its query returns more than `k` rows.
+Suppose a level has `LIMIT k`, and its query returns at least `k` rows.
 Then its level file holds one **stop** for each pair of a join order in the
 plan space and a start in that join order. The starts are each access path of
 the first table, and a sort for a merge join at each later step. Each stop

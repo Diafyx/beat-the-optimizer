@@ -17,8 +17,20 @@ export type {
   Scalar,
   Scan,
   Step,
+  Stop,
+  StopMerge,
+  StopStart,
+  StopStep,
   Table,
 } from './level.ts';
-export { planCost, type Operator, type PlanCost } from './cost.ts';
+export {
+  planCost,
+  planStream,
+  type Operator,
+  type PlanCost,
+  type Stream,
+  type StreamStart,
+} from './cost.ts';
+export { neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
 export { allowedByLocks, bestPlan, enumeratePlans, joinOrder, type BestPlan } from './plans.ts';
 export { validateLevel, type LevelError } from './validate.ts';

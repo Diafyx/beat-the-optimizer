@@ -56,6 +56,15 @@
         <li>every join also costs the rows it returns.</li>
       </ul>
       <p>
+        With <code>LIMIT</code> <var>k</var>, a plan stops once it has returned <var>k</var> rows,
+        and each operator costs only the rows it touched before then. A sort, the hashed side of a
+        hash join and the inner side of a nested loop still read all of their input first, so a plan
+        that sorts for <code>ORDER BY</code> reads everything. That sort then keeps only the best
+        <var>k</var> rows and costs <var>n</var> × ⌈log<sub>2</sub>&nbsp;min(<var>n</var>,
+        2<var>k</var>)⌉. Which rows come first decides where a plan stops: PostgreSQL bets that the
+        rows it needs are spread evenly, and they may all sit at the far end.
+      </p>
+      <p>
         The best plan is found by trying every plan in the game's plan space, so “× best” on the
         result is exact. The
         <a href="https://github.com/Diafyx/beat-the-optimizer/blob/main/docs/cost-model.md"
@@ -106,7 +115,7 @@
         </li>
         <li>
           plans that are not left-deep, cross products, parallel workers, bitmap scans that combine
-          several indexes, and <code>LIMIT</code>;
+          several indexes, and <code>OFFSET</code>;
         </li>
         <li>queries over more than three tables.</li>
       </ul>
