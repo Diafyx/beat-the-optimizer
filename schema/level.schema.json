@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Diafyx/beat-the-optimizer/blob/main/schema/level.schema.json",
   "title": "Beat the Optimizer level",
-  "description": "One level file, format 1. The rules the schema cannot express are in docs/level-format.md.",
+  "description": "One level file: format 1, or format 2 for a query with a LIMIT. The rules the schema cannot express are in docs/level-format.md.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -21,7 +21,7 @@
     "explanation"
   ],
   "properties": {
-    "format": { "const": 1 },
+    "format": { "description": "2 when the query has a LIMIT, else 1.", "enum": [1, 2] },
     "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "title": { "$ref": "#/$defs/text" },
     "story": { "$ref": "#/$defs/paragraphs" },
@@ -40,11 +40,33 @@
     "orderBy": {
       "oneOf": [{ "$ref": "#/$defs/columnRef" }, { "type": "null" }]
     },
+    "limit": {
+      "description": "Format 2 only: the query's LIMIT.",
+      "allOf": [{ "$ref": "#/$defs/count" }, { "type": "integer", "minimum": 1 }]
+    },
     "locks": { "type": "array", "items": { "$ref": "#/$defs/lock" } },
     "cardinalities": { "$ref": "#/$defs/cardinalities" },
     "optimizer": { "$ref": "#/$defs/optimizer" },
     "costs": { "$ref": "#/$defs/costs" },
     "explanation": { "$ref": "#/$defs/paragraphs" }
+  },
+  "if": { "properties": { "format": { "const": 2 } } },
+  "then": {
+    "required": ["limit"],
+    "properties": {
+      "limit": true,
+      "cardinalities": {
+        "type": "object",
+        "required": ["stops"],
+        "properties": { "stops": true }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "limit": false,
+      "cardinalities": { "type": "object", "properties": { "stops": false } }
+    }
   },
   "$defs": {
     "text": { "type": "string", "minLength": 1 },
@@ -305,6 +327,102 @@
               "fetched": { "$ref": "#/$defs/count" }
             }
           }
+        },
+        "stops": {
+          "description": "Format 2 only: the counts of each stream a plan can stop in, up to its stop (ADR 0006).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/stop" }
+        }
+      }
+    },
+    "stop": {
+      "description": "The counts of one stream, one join order and one start, up to the k-th row it returns.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["order", "start", "rows", "steps"],
+      "properties": {
+        "order": {
+          "description": "Every table, in the order a plan joins them.",
+          "$ref": "#/$defs/tableSet"
+        },
+        "start": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "scan", "scanned"],
+              "properties": {
+                "kind": { "const": "scan" },
+                "scan": { "$ref": "#/$defs/scan" },
+                "scanned": { "$ref": "#/$defs/count" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "before"],
+              "properties": {
+                "kind": { "const": "sort" },
+                "before": { "$ref": "#/$defs/name" }
+              }
+            }
+          ]
+        },
+        "rows": {
+          "description": "Rows the start, then each join after it, return before the stop.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/count" }
+        },
+        "steps": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/stopStep" } }
+      }
+    },
+    "stopStep": {
+      "description": "One join of a stream, counted up to the stop.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "fetched", "place", "merge"],
+      "properties": {
+        "table": { "$ref": "#/$defs/name" },
+        "fetched": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["index", "fetched"],
+            "properties": {
+              "index": { "$ref": "#/$defs/name" },
+              "fetched": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "place": { "$ref": "#/$defs/count" },
+        "merge": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rows", "scanned", "indexes"],
+              "properties": {
+                "rows": { "$ref": "#/$defs/count" },
+                "scanned": { "oneOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }] },
+                "indexes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["index", "matched"],
+                    "properties": {
+                      "index": { "$ref": "#/$defs/name" },
+                      "matched": { "$ref": "#/$defs/count" }
+                    }
+                  }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
         }
       }
     },

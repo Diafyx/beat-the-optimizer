@@ -164,11 +164,13 @@ With `LIMIT k`, a plan can stop once it has returned `k` rows.
 [ADR 0006](adr/0006-score-limit-where-plans-stop.md) decides these rules and
 explains why each matches PostgreSQL's executor. They apply only to a query
 with a `LIMIT`, and they change no constant, so every level without one costs
-exactly what the rules above say. The engine does not apply them yet, so no
-level has a `LIMIT` until it does.
+exactly what the rules above say. `planCost` applies them too, and the
+worked example below is one of its tests
+([`tests/fixtures/limit-level.json`](../tests/fixtures/limit-level.json)).
 
-1. **No stop.** If the query returns `k` rows or fewer, every plan costs what
-   it costs without the limit.
+1. **No stop.** If the query returns fewer than `k` rows, every plan costs
+   what it costs without the limit. With exactly `k` rows, the plan stops at
+   the last one.
 2. **Read in full.** A sort reads all of its input before it returns a row.
    So does the hashed input of a hash join, which is the table the step
    joins, and the inner input of a nested loop. Everything below one of them

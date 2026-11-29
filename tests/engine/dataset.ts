@@ -1,0 +1,593 @@
+/**
+ * Tiny in-memory datasets for testing the cost model against real rows.
+ *
+ * levelFrom measures a dataset the way the authoring pipeline does, from the
+ * definitions in docs/level-format.md and ADR 0006 (rule 8). simulate runs a
+ * plan over the rows, pulling one row at a time like PostgreSQL's executor,
+ * and counts what each operator touches under the cost model's rules. The
+ * engine's costs, from the counts alone, must match the simulation.
+ */
+import type {
+  ColumnRef,
+  ExplainNode,
+  Index,
+  JoinPredicate,
+  Level,
+  Plan,
+  Scan,
+  Stop,
+  Table,
+} from '../../src/engine/level.ts';
+import { ceilLog2 } from '../../src/engine/math.ts';
+import { joinPredicate, planCost } from '../../src/engine/cost.ts';
+import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
+import { neededStops, type NeededStop } from '../../src/engine/stops.ts';
+import { connectedSets } from '../../src/engine/validate.ts';
+
+export interface DataTable {
+  readonly name: string;
+  readonly columns: readonly string[];
+  /** The rows in storage order, one value per column. */
+  readonly rows: readonly (readonly number[])[];
+  /** Declared only when the rows really are in ascending order of it. */
+  readonly storedOrder: string | null;
+  readonly indexes: readonly Index[];
+  /** The query's predicates on the table, each `column <= atMost`. */
+  readonly filters: readonly { readonly column: string; readonly atMost: number }[];
+}
+
+export interface Dataset {
+  readonly tables: readonly DataTable[];
+  readonly joins: readonly JoinPredicate[];
+  readonly orderBy: ColumnRef | null;
+  readonly limit?: number;
+}
+
+/** One row of a join: each table's row number. */
+type Tuple = Readonly<Record<string, number>>;
+
+const RANDOM_ACCESS = 4;
+
+function table(data: Dataset, name: string): DataTable {
+  const found = data.tables.find((candidate) => candidate.name === name);
+  if (found === undefined) {
+    throw new Error(`No table ${name}`);
+  }
+  return found;
+}
+
+function value(data: Dataset, name: string, row: number, column: string): number {
+  const t = table(data, name);
+  const v = t.rows[row]?.[t.columns.indexOf(column)];
+  if (v === undefined) {
+    throw new Error(`No value ${name}.${column} in row ${String(row)}`);
+  }
+  return v;
+}
+
+const valueAt = (data: Dataset, tuple: Tuple, ref: ColumnRef): number =>
+  value(data, ref.table, rowOf(tuple, ref.table), ref.column);
+
+function rowOf(tuple: Tuple, name: string): number {
+  const row = tuple[name];
+  if (row === undefined) {
+    throw new Error(`The tuple has no row of ${name}`);
+  }
+  return row;
+}
+
+/** Whether a row passes the table's filters, or only those on `column`. */
+function passes(data: Dataset, name: string, row: number, column?: string): boolean {
+  return table(data, name)
+    .filters.filter((filter) => column === undefined || filter.column === column)
+    .every((filter) => value(data, name, row, filter.column) <= filter.atMost);
+}
+
+const rowNumbers = (t: DataTable): number[] => t.rows.map((_, i) => i);
+
+/** Lexicographic a <= b. */
+function atMost(a: readonly number[], b: readonly number[]): boolean {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const [x = 0, y = 0] = [a[i], b[i]];
+    if (x !== y) {
+      return x < y;
+    }
+  }
+  return a.length <= b.length;
+}
+
+const compare = (a: readonly number[], b: readonly number[]): number =>
+  atMost(a, b) ? (atMost(b, a) ? 0 : -1) : 1;
+
+/** The filtered rows of `names` that their join predicates connect. */
+function joinRows(data: Dataset, names: readonly string[]): Tuple[] {
+  let tuples: Tuple[] = [{}];
+  for (const name of names) {
+    const joined = Object.keys(tuples[0] ?? {});
+    const predicates = data.joins.filter(
+      ({ left, right }) =>
+        (left.table === name && joined.includes(right.table)) ||
+        (right.table === name && joined.includes(left.table)),
+    );
+    tuples = tuples.flatMap((tuple) =>
+      rowNumbers(table(data, name))
+        .filter((row) => passes(data, name, row))
+        .map((row) => ({ ...tuple, [name]: row }))
+        .filter((next) =>
+          predicates.every(
+            ({ left, right }) => valueAt(data, next, left) === valueAt(data, next, right),
+          ),
+        ),
+    );
+  }
+  return tuples;
+}
+
+/** The level's tables, as a level file describes them. */
+function levelTables(data: Dataset): Table[] {
+  return data.tables.map((t) => ({
+    name: t.name,
+    rows: t.rows.length,
+    filter:
+      t.filters.length === 0
+        ? null
+        : t.filters.map(({ column, atMost: most }) => `${column} <= ${String(most)}`).join(' AND '),
+    storedOrder: t.storedOrder,
+    columns: t.columns.map((name) => ({ name, type: 'integer', stats: null })),
+    indexes: t.indexes,
+  }));
+}
+
+/** The EXPLAIN summary of a plan: one node per scan, enough for rule 8. */
+function explainOf(plan: Plan): ExplainNode {
+  const node = (relation: string, index: string | null): ExplainNode => ({
+    nodeType: index === null ? 'Seq Scan' : 'Index Scan',
+    relation,
+    index,
+    estimatedRows: 1,
+    estimatedCost: 1,
+    children: [],
+  });
+  const scans = [plan.first, ...plan.steps.map((step) => ('scan' in step ? step.scan : step))];
+  return {
+    nodeType: 'Result',
+    relation: null,
+    index: null,
+    estimatedRows: 1,
+    estimatedCost: 1,
+    children: scans.map((scan) => node(scan.table, 'index' in scan ? scan.index : null)),
+  };
+}
+
+/** The stream order of a row of the join of `order[0..m)`, from a stop's start. */
+function streamKey(data: Dataset, need: Pick<NeededStop, 'order' | 'start'>, level: Level) {
+  const { order, start } = need;
+  let lead: (tuple: Tuple) => number[];
+  if (start.kind === 'sort') {
+    const p = order.indexOf(start.before);
+    const predicate = joinPredicate(level, order.slice(0, p), start.before);
+    if (predicate === undefined) {
+      throw new Error(`No predicate joins ${start.before}`);
+    }
+    lead = (tuple) => [valueAt(data, tuple, predicate[0])];
+  } else if (start.scan.access === 'index') {
+    const scan = start.scan;
+    const column = indexColumn(data, scan);
+    lead = (tuple) => [value(data, scan.table, rowOf(tuple, scan.table), column)];
+  } else {
+    lead = () => [];
+  }
+  return (tuple: Tuple, m: number): number[] => [
+    ...lead(tuple),
+    ...order.slice(0, m).map((name) => rowOf(tuple, name)),
+  ];
+}
+
+function indexColumn(data: Dataset, scan: Scan & { access: 'index' }): string {
+  const index = table(data, scan.table).indexes.find(({ name }) => name === scan.index);
+  if (index === undefined) {
+    throw new Error(`No index ${scan.index}`);
+  }
+  return index.column;
+}
+
+/** One stop's counts, by ADR 0006's definitions (rule 8). */
+function measureStop(data: Dataset, level: Level, need: NeededStop, limit: number): Stop {
+  const { order, start } = need;
+  const key = streamKey(data, need, level);
+  const n = order.length;
+  const all = joinRows(data, order).sort((a, b) => compare(key(a, n), key(b, n)));
+  const stop = all[limit - 1];
+  if (stop === undefined) {
+    throw new Error('The query returns no more rows than its limit');
+  }
+  const from = start.kind === 'scan' ? 1 : order.indexOf(start.before);
+  const upTo = (tuple: Tuple, m: number): boolean => atMost(key(tuple, m), key(stop, m));
+  const first = table(data, order[0] ?? '');
+
+  let scanned = 0;
+  if (start.kind === 'scan') {
+    const scan = start.scan;
+    if (scan.access === 'seq') {
+      scanned = rowOf(stop, first.name) + 1;
+    } else {
+      const column = indexColumn(data, scan);
+      scanned = rowNumbers(first).filter(
+        (row) => passes(data, first.name, row, column) && upTo({ [first.name]: row }, 1),
+      ).length;
+    }
+  }
+
+  const rows = order
+    .slice(from - 1)
+    .map(
+      (_, j) => joinRows(data, order.slice(0, from + j)).filter((t) => upTo(t, from + j)).length,
+    );
+
+  const steps = order.slice(from).map((name, i) => {
+    const outer = order.slice(0, from + i);
+    const predicate = joinPredicate(level, outer, name);
+    if (predicate === undefined) {
+      throw new Error(`No predicate joins ${name}`);
+    }
+    const [left, right] = predicate;
+    const t = table(data, name);
+    const onColumn = t.indexes.filter((index) => index.column === right.column);
+    const outerRows = joinRows(data, outer);
+    const fetched = onColumn.map((index) => ({
+      index: index.name,
+      fetched: outerRows
+        .flatMap((tuple) =>
+          rowNumbers(t)
+            .filter((row) => value(data, name, row, right.column) === valueAt(data, tuple, left))
+            .map((row) => ({ ...tuple, [name]: row })),
+        )
+        .filter((tuple) => upTo(tuple, from + i + 1)).length,
+    }));
+    const stopRow = rowOf(stop, name);
+    const place = rowNumbers(t).filter((row) => passes(data, name, row) && row <= stopRow).length;
+    const v = value(data, name, stopRow, right.column);
+    const upToValue = (row: number): boolean => value(data, name, row, right.column) <= v;
+    const merge =
+      need.steps[i]?.merge === true
+        ? {
+            rows: rowNumbers(t).filter((row) => passes(data, name, row) && upToValue(row)).length,
+            scanned: t.storedOrder === right.column ? rowNumbers(t).filter(upToValue).length : null,
+            indexes: onColumn.map((index) => ({
+              index: index.name,
+              matched: rowNumbers(t).filter(
+                (row) => passes(data, name, row, right.column) && upToValue(row),
+              ).length,
+            })),
+          }
+        : null;
+    return { table: name, fetched, place, merge };
+  });
+
+  return {
+    order,
+    start: start.kind === 'scan' ? { kind: 'scan', scan: start.scan, scanned } : start,
+    rows,
+    steps,
+  };
+}
+
+/** The level file the authoring pipeline would write for `data`. */
+export function levelFrom(data: Dataset): Level {
+  const tables = levelTables(data);
+  const sets = connectedSets({ tables, joins: data.joins });
+  const placeholder: Plan = { first: { table: tables[0]?.name ?? '', access: 'seq' }, steps: [] };
+  const base: Level = {
+    format: data.limit === undefined ? 1 : 2,
+    id: 'dataset',
+    title: 'Dataset',
+    story: ['Generated.'],
+    sql: 'SELECT 1',
+    tables,
+    joins: data.joins,
+    orderBy: data.orderBy,
+    ...(data.limit === undefined ? {} : { limit: data.limit }),
+    locks: [],
+    cardinalities: {
+      scans: data.tables.map((t) => ({
+        table: t.name,
+        filtered: rowNumbers(t).filter((row) => passes(data, t.name, row)).length,
+        indexes: t.indexes.map((index) => ({
+          index: index.name,
+          matched: rowNumbers(t).filter((row) => passes(data, t.name, row, index.column)).length,
+        })),
+      })),
+      joins: sets
+        .filter((set) => set.length > 1)
+        .map((set) => ({ tables: set, rows: joinRows(data, set).length })),
+      lookups: sets.flatMap((outer) =>
+        data.tables.flatMap((t) => {
+          const predicate = outer.includes(t.name)
+            ? undefined
+            : joinPredicate({ joins: data.joins }, outer, t.name);
+          if (predicate === undefined) {
+            return [];
+          }
+          const [left, right] = predicate;
+          return t.indexes
+            .filter((index) => index.column === right.column)
+            .map((index) => ({
+              outer,
+              index: index.name,
+              fetched: joinRows(data, outer).reduce(
+                (sum, tuple) =>
+                  sum +
+                  rowNumbers(t).filter(
+                    (row) => value(data, t.name, row, right.column) === valueAt(data, tuple, left),
+                  ).length,
+                0,
+              ),
+            }));
+        }),
+      ),
+      ...(data.limit === undefined ? {} : { stops: [] }),
+    },
+    optimizer: {
+      postgres: '18.1',
+      settings: {},
+      plan: placeholder,
+      explain: explainOf(placeholder),
+    },
+    costs: { best: 0, optimizer: 0, bestPlan: placeholder },
+    explanation: ['Generated.'],
+  };
+  const limit = data.limit;
+  const measured: Level =
+    limit === undefined
+      ? base
+      : {
+          ...base,
+          cardinalities: {
+            ...base.cardinalities,
+            stops: neededStops(base).map((need) => measureStop(data, base, need, limit)),
+          },
+        };
+  // The last plan in enumeration order stands in for PostgreSQL's.
+  const chosen = enumeratePlans(measured).at(-1) ?? placeholder;
+  const best = bestPlan(measured);
+  return {
+    ...measured,
+    optimizer: { ...measured.optimizer, plan: chosen, explain: explainOf(chosen) },
+    costs: {
+      best: best.cost.total,
+      optimizer: planCost(measured, chosen).total,
+      bestPlan: best.plan,
+    },
+  };
+}
+
+/** A cost slot, in the order the engine lists its operators. */
+class Slots {
+  readonly costs: number[] = [];
+
+  add(): (cost: number) => void {
+    const slot = this.costs.length;
+    this.costs.push(0);
+    return (cost) => {
+      this.costs[slot] = (this.costs[slot] ?? 0) + cost;
+    };
+  }
+}
+
+/** Equal columns, and order on one as order on all, as the cost model says. */
+class Orders {
+  private readonly classes: string[][] = [];
+
+  private of(column: string): string[] {
+    return this.classes.find((set) => set.includes(column)) ?? [column];
+  }
+
+  merge(a: string, b: string): void {
+    const merged = [...new Set([...this.of(a), ...this.of(b)])];
+    for (const set of [this.of(a), this.of(b)]) {
+      const i = this.classes.indexOf(set);
+      if (i !== -1) {
+        this.classes.splice(i, 1);
+      }
+    }
+    this.classes.push(merged);
+  }
+
+  has(order: string | null, ref: ColumnRef): boolean {
+    return order !== null && this.of(order).includes(`${ref.table}.${ref.column}`);
+  }
+}
+
+/**
+ * Runs `plan` over the rows. Operators pull one row at a time, and a LIMIT
+ * stops pulling at its k-th row. Returns each operator's cost.
+ */
+export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: number } {
+  const slots = new Slots();
+  const orders = new Orders();
+  const level = { joins: data.joins };
+
+  /** A scan of `scan`, in its access order, with the column its output is in order of. */
+  function scanOf(s: Scan) {
+    const t = table(data, s.table);
+    const charge = slots.add();
+    if (s.access === 'seq') {
+      const entries = rowNumbers(t).map((row) => ({ row, unit: 1 }));
+      return {
+        name: t.name,
+        entries,
+        charge,
+        order: t.storedOrder === null ? null : `${t.name}.${t.storedOrder}`,
+      };
+    }
+    const column = indexColumn(data, s);
+    const unit = t.storedOrder === column ? 1 : RANDOM_ACCESS;
+    const entries = rowNumbers(t)
+      .filter((row) => passes(data, t.name, row, column))
+      .sort((a, b) =>
+        compare([value(data, t.name, a, column), a], [value(data, t.name, b, column), b]),
+      )
+      .map((row) => ({ row, unit }));
+    return { name: t.name, entries, charge, order: `${t.name}.${column}` };
+  }
+
+  function* stream(source: ReturnType<typeof scanOf>): Generator<Tuple> {
+    for (const { row, unit } of source.entries) {
+      source.charge(unit);
+      if (passes(data, source.name, row)) {
+        yield { [source.name]: row };
+      }
+    }
+  }
+
+  function* sorted(
+    input: Iterable<Tuple>,
+    ref: ColumnRef,
+    tables: readonly string[],
+    charge: (cost: number) => void,
+  ) {
+    const all = [...input];
+    charge(all.length * ceilLog2(all.length));
+    const key = (t: Tuple) => [valueAt(data, t, ref), ...tables.map((name) => rowOf(t, name))];
+    yield* all.sort((a, b) => compare(key(a), key(b)));
+  }
+
+  const first = scanOf(plan.first);
+  let top: Iterable<Tuple> = stream(first);
+  let order = first.order;
+  const tables = [plan.first.table];
+
+  for (const step of plan.steps) {
+    const name = step.join === 'indexNestedLoop' ? step.table : step.scan.table;
+    const predicate = joinPredicate(level, tables, name);
+    if (predicate === undefined) {
+      throw new Error(`No predicate joins ${name}`);
+    }
+    const [left, right] = predicate;
+    const outer = top;
+    const outerTables = [...tables];
+    tables.push(name);
+    const match = (tuple: Tuple, row: number) =>
+      value(data, name, row, right.column) === valueAt(data, tuple, left);
+
+    let join: Generator<Tuple>;
+    if (step.join === 'indexNestedLoop') {
+      const charge = slots.add();
+      const t = table(data, name);
+      join = (function* () {
+        for (const tuple of outer) {
+          charge(RANDOM_ACCESS);
+          for (const row of rowNumbers(t).filter((r) => match(tuple, r))) {
+            charge(RANDOM_ACCESS);
+            if (passes(data, name, row)) {
+              yield { ...tuple, [name]: row };
+            }
+          }
+        }
+      })();
+    } else {
+      const inner = scanOf(step.scan);
+      if (step.join === 'merge') {
+        const sortLeft = !orders.has(order, left) ? slots.add() : null;
+        const sortRight = !orders.has(inner.order, right) ? slots.add() : null;
+        const charge = slots.add();
+        const leftInput = sortLeft === null ? outer : sorted(outer, left, outerTables, sortLeft);
+        // The inner input in join column order: rows touched, and whether each passes.
+        const innerEntries =
+          sortRight === null ? inner.entries.map((entry) => ({ ...entry, paid: false })) : [];
+        join = (function* () {
+          let entries = innerEntries;
+          if (sortRight !== null) {
+            const rows = [...stream(inner)].map((t) => rowOf(t, name));
+            sortRight(rows.length * ceilLog2(rows.length));
+            entries = rows
+              .sort((a, b) =>
+                compare(
+                  [value(data, name, a, right.column), a],
+                  [value(data, name, b, right.column), b],
+                ),
+              )
+              .map((row) => ({ row, unit: 0, paid: true }));
+          }
+          let next = 0;
+          const group: number[] = [];
+          /** Reads the inner input up to the join value `v`. */
+          const readTo = (v: number) => {
+            for (; next < entries.length; next += 1) {
+              const entry = entries[next];
+              if (entry === undefined || value(data, name, entry.row, right.column) > v) {
+                return;
+              }
+              inner.charge(entry.unit);
+              if (passes(data, name, entry.row)) {
+                charge(1);
+                group.push(entry.row);
+              }
+            }
+          };
+          for (const tuple of leftInput) {
+            charge(1);
+            readTo(valueAt(data, tuple, left));
+            for (const row of [...group].sort((a, b) => a - b)) {
+              if (match(tuple, row)) {
+                yield { ...tuple, [name]: row };
+              }
+            }
+          }
+          readTo(Infinity);
+        })();
+        order = `${left.table}.${left.column}`;
+      } else {
+        const charge = slots.add();
+        const isHash = step.join === 'hash';
+        join = (function* () {
+          // Read in full before the first row: the hash table, or the nested loop's inner input.
+          const rows = [...stream(inner)].map((t) => rowOf(t, name)).sort((a, b) => a - b);
+          if (isHash) {
+            charge(rows.length);
+          }
+          for (const tuple of outer) {
+            if (isHash) {
+              charge(1);
+            }
+            for (const row of rows) {
+              if (!isHash) {
+                charge(1);
+              }
+              if (match(tuple, row)) {
+                yield { ...tuple, [name]: row };
+              }
+            }
+          }
+        })();
+        if (isHash) {
+          order = null;
+        }
+      }
+    }
+    orders.merge(`${left.table}.${left.column}`, `${right.table}.${right.column}`);
+    const chargeOutput = slots.add();
+    const joined = join;
+    top = (function* () {
+      for (const tuple of joined) {
+        chargeOutput(1);
+        yield tuple;
+      }
+    })();
+  }
+
+  const limit = data.limit ?? Infinity;
+  let output: Iterable<Tuple> = top;
+  if (data.orderBy !== null && !orders.has(order, data.orderBy)) {
+    const charge = slots.add();
+    const all = [...top];
+    const keep = Math.min(all.length, 2 * limit);
+    charge(all.length * ceilLog2(keep));
+    output = all;
+  }
+  // The Limit asks for one row at a time and stops asking after the k-th.
+  const rows = output[Symbol.iterator]();
+  for (let taken = 0; taken < limit && rows.next().done !== true; taken += 1);
+  const costs = slots.costs;
+  return { costs, total: costs.reduce((sum, cost) => sum + cost, 0) };
+}

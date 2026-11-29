@@ -75,6 +75,44 @@ describe('schema/level.schema.json', () => {
     expect(validate(variant(path, value))).toBe(false);
   });
 
+  describe('format 2, for a query with a LIMIT', () => {
+    const limited: unknown = JSON.parse(readFileSync('tests/fixtures/limit-level.json', 'utf8'));
+    const changed = (edit: (level: Record<string, unknown>) => void): unknown => {
+      const level = structuredClone(limited) as Record<string, unknown>;
+      edit(level);
+      return level;
+    };
+    const cardinalities = (level: Record<string, unknown>) =>
+      level['cardinalities'] as Record<string, unknown>;
+
+    it('accepts the hand-written example with LIMIT', () => {
+      expect(validate(limited), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it.each<[string, (level: Record<string, unknown>) => void]>([
+      ['format 2 without a limit', (level) => Reflect.deleteProperty(level, 'limit')],
+      ['format 2 without stops', (level) => Reflect.deleteProperty(cardinalities(level), 'stops')],
+      ['a limit in format 1', (level) => (level['format'] = 1)],
+      [
+        'stops in format 1',
+        (level) => {
+          level['format'] = 1;
+          Reflect.deleteProperty(level, 'limit');
+        },
+      ],
+      ['a limit of 0', (level) => (level['limit'] = 0)],
+      [
+        'a stop with an unknown start',
+        (level) => {
+          const [stop] = cardinalities(level)['stops'] as Record<string, unknown>[];
+          if (stop !== undefined) stop['start'] = { kind: 'hash' };
+        },
+      ],
+    ])('rejects %s', (_, edit) => {
+      expect(validate(changed(edit))).toBe(false);
+    });
+  });
+
   it('accepts each kind of lock', () => {
     const locks = [
       { kind: 'joinOrder', tables: ['authors', 'books'] },

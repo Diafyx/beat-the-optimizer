@@ -1,11 +1,24 @@
 /**
- * The "rows touched" cost model from docs/cost-model.md and ADR 0002.
+ * The "rows touched" cost model from docs/cost-model.md, ADR 0002 and, for a
+ * query with a LIMIT, ADR 0006.
  *
  * planCost scores one plan from the level's true cardinalities and returns the
  * cost of every operator, so the game can show the breakdown. It checks only
  * what it needs to compute the cost; full plan validation is separate.
  */
-import type { ColumnRef, Index, JoinMethod, Level, Plan, Scan, Table } from './level.ts';
+import type {
+  ColumnRef,
+  Index,
+  JoinMethod,
+  Level,
+  Plan,
+  Scan,
+  Step,
+  Stop,
+  StopStart,
+  StopStep,
+  Table,
+} from './level.ts';
 import { ceilLog2 } from './math.ts';
 
 /** An index lookup jumps to a random place: PostgreSQL's random_page_cost. */
@@ -13,8 +26,12 @@ export const RANDOM_ACCESS = 4;
 
 export type SortReason = 'mergeLeft' | 'mergeRight' | 'orderBy';
 
-/** One operator of a costed plan. `rows` is what the operator outputs. */
-export type Operator =
+/**
+ * One operator of a costed plan. `rows` is what the operator outputs. Under a
+ * LIMIT, `stopped` marks an operator that stopped before the end of its input,
+ * and `rows` and `cost` count only what it did before the stop.
+ */
+export type Operator = (
   | {
       readonly kind: 'seqScan';
       readonly table: string;
@@ -50,7 +67,10 @@ export type Operator =
       readonly column: ColumnRef;
       readonly rows: number;
       readonly cost: number;
-    };
+      /** A sort under the LIMIT keeps only this many rows (ADR 0006, rule 6). */
+      readonly keep?: number;
+    }
+) & { readonly stopped?: true };
 
 export interface PlanCost {
   readonly operators: readonly Operator[];
@@ -112,10 +132,106 @@ export function joinPredicate(
 }
 
 interface ScanResult {
-  readonly operator: Operator;
+  readonly operator: Operator & { readonly kind: 'seqScan' | 'indexScan' };
   readonly rows: number;
   /** The column the output is in order of, or null. */
   readonly order: string | null;
+}
+
+/** A step of a plan, checked and with its sorts known, before it is costed. */
+type StepShape = {
+  readonly table: string;
+  /** The join column of the result so far, and of the new table. */
+  readonly left: ColumnRef;
+  readonly right: ColumnRef;
+  readonly outer: readonly string[];
+  readonly joined: readonly string[];
+  /** A merge join whose outer input is not in order of its join column. */
+  readonly sortLeft: boolean;
+  /** A merge join whose inner scan is not in order of its join column. */
+  readonly sortRight: boolean;
+} & (
+  | { readonly lookup: true; readonly step: Step & { readonly join: 'indexNestedLoop' } }
+  | {
+      readonly lookup: false;
+      readonly step: Step & { readonly join: 'hash' | 'nestedLoop' | 'merge' };
+      readonly scan: ScanResult;
+    }
+);
+
+interface Shape {
+  readonly first: ScanResult;
+  readonly steps: readonly StepShape[];
+  /** The ORDER BY column, if the result needs a sort for it; else null. */
+  readonly sortFor: ColumnRef | null;
+}
+
+/** Where a stream starts: a stop's start without its count. */
+export type StreamStart =
+  | { readonly kind: 'scan'; readonly scan: Scan }
+  | { readonly kind: 'sort'; readonly before: string };
+
+/** The stream a plan stops in, if a LIMIT stops it (ADR 0006, rule 3). */
+export interface Stream {
+  readonly order: readonly string[];
+  readonly start: StreamStart;
+  /** The index in plan.steps of the first step in the stream. */
+  readonly from: number;
+  /** Each step in the stream: the table it joins, after `outer`, on `column`. */
+  readonly steps: readonly {
+    readonly table: string;
+    readonly outer: readonly string[];
+    readonly column: string;
+  }[];
+  /** The steps of the stream, counted from `from`, that a merge join reads. */
+  readonly merges: readonly number[];
+}
+
+const sameScan = (a: Scan, b: Scan): boolean =>
+  a.table === b.table &&
+  a.access === b.access &&
+  (a.access === 'seq' || (b.access === 'index' && a.index === b.index));
+
+/** Whether a stop's start is the stream's start. */
+export const sameStart = (a: StopStart | StreamStart, b: StreamStart): boolean =>
+  a.kind === 'scan'
+    ? b.kind === 'scan' && sameScan(a.scan, b.scan)
+    : b.kind === 'sort' && a.before === b.before;
+
+const sameOrder = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((name, i) => name === b[i]);
+
+/** The stream of a shaped plan, or null if it sorts for ORDER BY. */
+function streamOf(plan: Plan, shape: Shape): Stream | null {
+  if (shape.sortFor !== null) {
+    return null;
+  }
+  // Everything before the last sorted outer input of a merge join runs in full.
+  const sorted = shape.steps.map(({ sortLeft }) => sortLeft).lastIndexOf(true);
+  const from = Math.max(sorted, 0);
+  return {
+    order: [plan.first.table, ...shape.steps.map(({ table }) => table)],
+    start:
+      sorted === -1
+        ? { kind: 'scan', scan: plan.first }
+        : { kind: 'sort', before: at(shape.steps, sorted).table },
+    from,
+    steps: shape.steps
+      .slice(from)
+      .map(({ table, outer, right }) => ({ table, outer, column: right.column })),
+    merges: shape.steps.flatMap(({ step }, i) =>
+      step.join === 'merge' && i >= from ? [i - from] : [],
+    ),
+  };
+}
+
+/** items[index], or an error naming what the level is missing. */
+function at<T>(items: readonly T[], index: number, what = 'item'): T {
+  const item = items[index];
+  if (item === undefined) {
+    throw new Error(`The level has no ${what}`);
+  }
+  return item;
 }
 
 class PlanCoster {
@@ -128,12 +244,12 @@ class PlanCoster {
     this.level = level;
   }
 
-  cost(plan: Plan): PlanCost {
+  /** Checks the plan and works out its orders and sorts. */
+  shape(plan: Plan): Shape {
     const first = this.scan(plan.first);
-    this.push(first.operator);
     const tables = [plan.first.table];
-    let rows = first.rows;
     let order = first.order;
+    const steps: StepShape[] = [];
 
     for (const step of plan.steps) {
       const table = step.join === 'indexNestedLoop' ? step.table : step.scan.table;
@@ -143,65 +259,176 @@ class PlanCoster {
       const [left, right] = this.predicate(tables, table);
       const outer = [...tables];
       tables.push(table);
-      const joined = [...tables];
-      const output = this.joinRows(joined);
-      let joinCost: number;
+      const common = { table, left, right, outer, joined: [...tables] };
 
-      switch (step.join) {
-        case 'hash': {
-          const scanned = this.scan(step.scan);
-          this.push(scanned.operator);
-          joinCost = rows + scanned.rows;
-          order = null;
-          break;
-        }
-        case 'nestedLoop': {
-          const scanned = this.scan(step.scan);
-          this.push(scanned.operator);
-          joinCost = rows * scanned.rows;
-          break;
-        }
-        case 'merge': {
-          const scanned = this.scan(step.scan);
-          this.push(scanned.operator);
-          if (!this.inOrder(order, left)) {
-            this.sort('mergeLeft', left, rows);
-          }
-          if (!this.inOrder(scanned.order, right)) {
-            this.sort('mergeRight', right, scanned.rows);
-          }
-          joinCost = rows + scanned.rows;
-          order = key(left);
-          break;
-        }
-        case 'indexNestedLoop': {
-          const index = this.index(this.table(table), step.index);
-          if (index.column !== right.column) {
-            throw new Error(
-              `The index ${index.name} is on ${table}.${index.column}, not on the join column ${key(right)}`,
-            );
-          }
-          const lookup = find(
-            this.level.cardinalities.lookups,
-            (entry) => entry.index === index.name && sameSet(entry.outer, outer),
-            `lookup cardinality for ${index.name}`,
+      if (step.join === 'indexNestedLoop') {
+        const index = this.index(this.table(table), step.index);
+        if (index.column !== right.column) {
+          throw new Error(
+            `The index ${index.name} is on ${table}.${index.column}, not on the join column ${key(right)}`,
           );
-          joinCost = RANDOM_ACCESS * (rows + lookup.fetched);
-          break;
         }
+        steps.push({ ...common, lookup: true, step, sortLeft: false, sortRight: false });
+      } else {
+        const scan = this.scan(step.scan);
+        const merge = step.join === 'merge';
+        const sortLeft = merge && !this.inOrder(order, left);
+        const sortRight = merge && !this.inOrder(scan.order, right);
+        if (step.join === 'hash') {
+          order = null;
+        } else if (merge) {
+          order = key(left);
+        }
+        steps.push({ ...common, lookup: false, step, scan, sortLeft, sortRight });
       }
-
       this.equal.merge(key(left), key(right));
-      this.push({ kind: 'join', method: step.join, tables: joined, rows: output, cost: joinCost });
-      this.push({ kind: 'joinOutput', tables: joined, rows: output, cost: output });
-      rows = output;
     }
 
     const orderBy = this.level.orderBy;
-    if (orderBy !== null && !this.inOrder(order, orderBy)) {
-      this.sort('orderBy', orderBy, rows);
+    return {
+      first,
+      steps,
+      sortFor: orderBy !== null && !this.inOrder(order, orderBy) ? orderBy : null,
+    };
+  }
+
+  stream(plan: Plan): Stream | null {
+    return streamOf(plan, this.shape(plan));
+  }
+
+  cost(plan: Plan): PlanCost {
+    const shape = this.shape(plan);
+    const last = shape.steps.at(-1);
+    const result = last === undefined ? shape.first.rows : this.joinRows(last.joined);
+    const limit = this.level.limit;
+    // A query that returns fewer rows than its limit never stops (rule 1).
+    const stops = limit !== undefined && result >= limit;
+    const stream = stops ? streamOf(plan, shape) : null;
+    const stop = stream === null ? null : this.stop(stream);
+    const from = stream?.from ?? shape.steps.length;
+
+    if (stop?.start.kind === 'scan') {
+      this.push(stopped(shape.first, stop.start.scanned, at(stop.rows, 0, 'stop rows')));
+    } else {
+      this.push(shape.first.operator);
+    }
+    let rows = shape.first.rows;
+
+    shape.steps.forEach((shaped, i) => {
+      const { table, joined } = shaped;
+      const counts = stop === null || i < from ? null : this.stopStep(stop, i - from, table);
+      const outerRows = counts === null ? rows : counts.outerRows;
+      const output = counts === null ? this.joinRows(joined) : counts.output;
+      let joinCost: number;
+
+      if (shaped.lookup) {
+        const { step } = shaped;
+        const fetched =
+          counts === null
+            ? find(
+                this.level.cardinalities.lookups,
+                (entry) => entry.index === step.index && sameSet(entry.outer, shaped.outer),
+                `lookup cardinality for ${step.index}`,
+              ).fetched
+            : find(
+                counts.step.fetched,
+                (entry) => entry.index === step.index,
+                `stop count for ${step.index}`,
+              ).fetched;
+        joinCost = RANDOM_ACCESS * (outerRows + fetched);
+      } else {
+        const { step, scan: inner } = shaped;
+        if (step.join === 'merge') {
+          joinCost = this.merge(shaped, inner, rows, counts?.step ?? null, outerRows);
+        } else {
+          this.push(inner.operator);
+          joinCost =
+            step.join === 'hash'
+              ? outerRows + inner.rows
+              : counts === null
+                ? rows * inner.rows
+                : (outerRows - 1) * inner.rows + counts.step.place;
+        }
+      }
+
+      const mark = counts === null ? {} : { stopped: true as const };
+      this.push({
+        kind: 'join',
+        method: shaped.step.join,
+        tables: joined,
+        rows: output,
+        cost: joinCost,
+        ...mark,
+      });
+      this.push({ kind: 'joinOutput', tables: joined, rows: output, cost: output, ...mark });
+      rows = output;
+    });
+
+    if (shape.sortFor !== null) {
+      this.sort('orderBy', shape.sortFor, rows, stops ? limit : undefined);
     }
     return { operators: this.operators, total: this.total };
+  }
+
+  /** A merge join's inner scan and sorts; returns the join's own cost. */
+  private merge(
+    { left, right, sortLeft, sortRight }: StepShape,
+    inner: ScanResult,
+    rows: number,
+    counts: StopStep | null,
+    outerRows: number,
+  ): number {
+    const merge = counts === null ? null : counts.merge;
+    if (counts !== null && merge === null) {
+      throw new Error(`The level has no merge join counts for ${inner.operator.table} in its stop`);
+    }
+    if (merge === null || sortRight) {
+      this.push(inner.operator);
+    } else {
+      // The inner scan is in order, so it stops at the stop's join value (rule 5).
+      const scan = inner.operator;
+      const scanned =
+        scan.kind === 'seqScan'
+          ? merge.scanned
+          : find(
+              merge.indexes,
+              (entry) => entry.index === scan.index,
+              `merge join count for ${scan.index}`,
+            ).matched;
+      if (scanned === null) {
+        throw new Error(`The level has no merge join count of the rows of ${scan.table}`);
+      }
+      this.push(stopped(inner, scanned, merge.rows));
+    }
+    if (sortLeft) {
+      this.sort('mergeLeft', left, rows);
+    }
+    if (sortRight) {
+      this.sort('mergeRight', right, inner.rows);
+    }
+    return outerRows + (merge === null ? inner.rows : merge.rows);
+  }
+
+  /** The level's stop for a stream. */
+  private stop(stream: Stream): Stop {
+    return find(
+      this.level.cardinalities.stops ?? [],
+      (stop) => sameOrder(stop.order, stream.order) && sameStart(stop.start, stream.start),
+      `stop for the join order ${stream.order.join(', ')}`,
+    );
+  }
+
+  /** A stop's counts for its step `index`, which joins `table`. */
+  private stopStep(stop: Stop, index: number, table: string) {
+    const step = at(stop.steps, index, `stop counts for ${table}`);
+    if (step.table !== table) {
+      throw new Error(`The level's stop joins ${step.table} where the plan joins ${table}`);
+    }
+    return {
+      step,
+      outerRows: at(stop.rows, index, 'stop rows'),
+      output: at(stop.rows, index + 1, 'stop rows'),
+    };
   }
 
   /** Adds an operator, refusing a total that JSON cannot hold exactly. */
@@ -214,8 +441,14 @@ class PlanCoster {
     this.total = total;
   }
 
-  private sort(reason: SortReason, column: ColumnRef, rows: number): void {
-    this.push({ kind: 'sort', reason, column, rows, cost: rows * ceilLog2(rows) });
+  /** A sort, which keeps only the best `keep` rows under a LIMIT (rule 6). */
+  private sort(reason: SortReason, column: ColumnRef, rows: number, keep?: number): void {
+    if (keep === undefined) {
+      this.push({ kind: 'sort', reason, column, rows, cost: rows * ceilLog2(rows) });
+    } else {
+      const cost = rows * ceilLog2(Math.min(rows, 2 * keep));
+      this.push({ kind: 'sort', reason, column, rows, cost, keep });
+    }
   }
 
   private inOrder(order: string | null, column: ColumnRef): boolean {
@@ -285,7 +518,22 @@ class PlanCoster {
   }
 }
 
+/** A scan that stopped after reading `read` rows or index matches, returning `rows`. */
+function stopped(scan: ScanResult, read: number, rows: number): Operator {
+  const { operator } = scan;
+  const factor = operator.kind === 'indexScan' && !operator.inOrder ? RANDOM_ACCESS : 1;
+  return { ...operator, rows, cost: factor * read, stopped: true };
+}
+
 /** The cost of a plan for a level, per operator and in total. */
 export function planCost(level: Level, plan: Plan): PlanCost {
   return new PlanCoster(level).cost(plan);
+}
+
+/**
+ * The stream a LIMIT would stop `plan` in, or null if the plan sorts for
+ * ORDER BY and so reads everything (ADR 0006, rules 2 and 3).
+ */
+export function planStream(level: Level, plan: Plan): Stream | null {
+  return new PlanCoster(level).stream(plan);
 }

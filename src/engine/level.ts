@@ -1,5 +1,5 @@
 /**
- * Types for a level file, matching schema/level.schema.json (format 1).
+ * Types for a level file, matching schema/level.schema.json (formats 1 and 2).
  * docs/level-format.md explains each field.
  */
 
@@ -83,10 +83,60 @@ export interface LookupCardinality {
   readonly fetched: number;
 }
 
+/**
+ * Where a plan that stops at the limit streams from (ADR 0006, rule 3): its
+ * first scan, or the sort before the merge join that joins `before`.
+ */
+export type StopStart =
+  | {
+      readonly kind: 'scan';
+      readonly scan: Scan;
+      /** Rows the scan reads before the stop: table rows, or index matches. */
+      readonly scanned: number;
+    }
+  | { readonly kind: 'sort'; readonly before: string };
+
+/** A merge join's inner input, up to the stop's join value (ADR 0006, rule 5). */
+export interface StopMerge {
+  /** The inner table's filtered rows. */
+  readonly rows: number;
+  /** The table's rows, if it is stored in order of the join column; else null. */
+  readonly scanned: number | null;
+  /** The matches of each index on the join column. */
+  readonly indexes: readonly { readonly index: string; readonly matched: number }[];
+}
+
+/** One step of a stream: the table it joins, counted up to the stop. */
+export interface StopStep {
+  readonly table: string;
+  /** Rows an index nested loop fetches through each index on the join column. */
+  readonly fetched: readonly { readonly index: string; readonly fetched: number }[];
+  /** The stop row's place among the table's filtered rows, in storage order. */
+  readonly place: number;
+  /** Null when no plan reads this step with a merge join without sorting. */
+  readonly merge: StopMerge | null;
+}
+
+/** The true counts of one stream, up to its stop (ADR 0006, rule 8). */
+export interface Stop {
+  /** The join order: every table, as a plan joins them. */
+  readonly order: readonly string[];
+  readonly start: StopStart;
+  /** Rows the start, then each join after it, return before the stop. */
+  readonly rows: readonly number[];
+  /**
+   * One per join in the stream: every table after the first for a scan
+   * start, or the merge join's table and every one after it for a sort.
+   */
+  readonly steps: readonly StopStep[];
+}
+
 export interface Cardinalities {
   readonly scans: readonly ScanCardinality[];
   readonly joins: readonly JoinCardinality[];
   readonly lookups: readonly LookupCardinality[];
+  /** Format 2 only: one stop per stream a plan can stop in. */
+  readonly stops?: readonly Stop[];
 }
 
 export interface ExplainNode {
@@ -112,7 +162,8 @@ export interface Costs {
 }
 
 export interface Level {
-  readonly format: 1;
+  /** 2 when the query has a LIMIT, else 1. */
+  readonly format: 1 | 2;
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];
@@ -120,6 +171,8 @@ export interface Level {
   readonly tables: readonly Table[];
   readonly joins: readonly JoinPredicate[];
   readonly orderBy: ColumnRef | null;
+  /** Format 2 only: the query's LIMIT. */
+  readonly limit?: number;
   readonly locks: readonly Lock[];
   readonly cardinalities: Cardinalities;
   readonly optimizer: Optimizer;
