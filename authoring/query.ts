@@ -2,7 +2,7 @@
  * A level's query, built from the parts in its spec's `level` section, so the
  * SQL that PostgreSQL plans is the SQL the level shows. The spec must be valid.
  */
-import type { ColumnRef } from '../src/engine/level.ts';
+import type { Cardinalities, ColumnRef, Scoring } from '../src/engine/level.ts';
 import { condition, type Query } from './counts.ts';
 import { at } from './generate.ts';
 import type { Spec } from './spec.ts';
@@ -31,13 +31,14 @@ function from({ tables, level }: Spec): string[] {
 
 /** The level's `sql`: its query, one clause per line. */
 export function levelSql(spec: Spec): string {
-  const { select, filters, orderBy } = spec.level;
+  const { select, filters, orderBy, limit } = spec.level;
   const where = filters.map((filter) => condition(ref(filter), filter));
   return [
     `SELECT ${select.map(ref).join(', ')}`,
     ...from(spec),
     ...where.map((line, i) => (i === 0 ? `WHERE ${line}` : `  AND ${line}`)),
     ...(orderBy === null ? [] : [`ORDER BY ${ref(orderBy)}`]),
+    ...(limit === undefined ? [] : [`LIMIT ${String(limit)}`]),
   ].join('\n');
 }
 
@@ -58,5 +59,22 @@ export function query(spec: Spec): Query {
       indexes: indexes.map(({ name: index, column }) => ({ name: index, column })),
     })),
     joins: spec.level.joins,
+  };
+}
+
+/** What the cost model reads from the level, from its spec and its cardinalities. */
+export function scoring(spec: Spec, cardinalities: Cardinalities): Scoring {
+  const { joins, orderBy, limit } = spec.level;
+  return {
+    tables: spec.tables.map(({ name, rows, order, indexes }) => ({
+      name,
+      rows,
+      storedOrder: order === 'shuffled' ? null : order,
+      indexes: indexes.map(({ name: index, column }) => ({ name: index, column })),
+    })),
+    joins,
+    orderBy,
+    ...(limit === undefined ? {} : { limit }),
+    cardinalities,
   };
 }

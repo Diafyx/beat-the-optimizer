@@ -4,7 +4,7 @@
  * most three tables, so enumerating it is cheap and the best plan is exact.
  */
 import { joinPredicate, planCost, type PlanCost } from './cost.ts';
-import type { Level, Lock, Plan, Scan, Step, Table } from './level.ts';
+import type { Level, Lock, Plan, Scan, ScoredTable, Scoring, Step } from './level.ts';
 
 /** The table each part of a plan reads, in join order. */
 export function joinOrder(plan: Plan): string[] {
@@ -15,7 +15,7 @@ export function joinOrder(plan: Plan): string[] {
 }
 
 /** A seq scan, then an index scan on each index. */
-function scans(table: Table): Scan[] {
+function scans(table: ScoredTable): Scan[] {
   return [
     { table: table.name, access: 'seq' },
     ...table.indexes.map((index): Scan => ({
@@ -31,7 +31,7 @@ function scans(table: Table): Scan[] {
  * with each scan of it, then an index nested loop through each index on its
  * join column. None if no predicate joins it to `joined`.
  */
-function steps(level: Level, joined: readonly string[], table: Table): Step[] {
+function steps(level: Scoring, joined: readonly string[], table: ScoredTable): Step[] {
   const predicate = joinPredicate(level, joined, table.name);
   if (predicate === undefined) {
     return [];
@@ -48,7 +48,7 @@ function steps(level: Level, joined: readonly string[], table: Table): Step[] {
 }
 
 /** Every plan that starts with `plan` and joins the rest of `remaining`. */
-function extend(level: Level, plan: Plan, remaining: readonly Table[]): Plan[] {
+function extend(level: Scoring, plan: Plan, remaining: readonly ScoredTable[]): Plan[] {
   if (remaining.length === 0) {
     return [plan];
   }
@@ -68,7 +68,7 @@ function extend(level: Level, plan: Plan, remaining: readonly Table[]): Plan[] {
  * Every plan in the level's plan space, ignoring its locks, in a fixed order:
  * by first table, then access path, then each step in the order above.
  */
-export function enumeratePlans(level: Level): Plan[] {
+export function enumeratePlans(level: Scoring): Plan[] {
   return level.tables.flatMap((first) =>
     scans(first).flatMap((scan) =>
       extend(
@@ -120,7 +120,7 @@ export interface BestPlan {
  * The cheapest plan over the whole plan space, ignoring locks. On a tie, the
  * first in enumeration order.
  */
-export function bestPlan(level: Level): BestPlan {
+export function bestPlan(level: Scoring): BestPlan {
   let best: BestPlan | undefined;
   for (const plan of enumeratePlans(level)) {
     const cost = planCost(level, plan);

@@ -25,6 +25,8 @@ interface Part {
   readonly cond: string | null;
   readonly steps: readonly Step[];
   readonly aliases: readonly string[];
+  /** The tables read by a Bitmap Heap Scan, which returns rows in storage order. */
+  readonly bitmaps: readonly string[];
 }
 
 export type Json = Readonly<Record<string, unknown>>;
@@ -79,9 +81,9 @@ function inputs(node: PgNode, count: number): readonly PgNode[] {
 const single = (node: PgNode): PgNode => at(inputs(node, 1), 0);
 
 /** The outer and inner inputs of a join, as plans so far. */
-function pair(node: PgNode): [Part, Part] {
+function pair(node: PgNode, limited: boolean): [Part, Part] {
   const children = inputs(node, 2);
-  return [part(at(children, 0)), part(at(children, 1))];
+  return [part(at(children, 0), limited), part(at(children, 1), limited)];
 }
 
 function unsupported(node: PgNode): never {
@@ -107,15 +109,17 @@ function scan(node: PgNode): Part {
   const table = required(node.relation, node.type, 'Relation Name');
   const aliases = [required(node.alias, node.type, 'Alias')];
   if (node.type === 'Seq Scan') {
-    return { first: { table, access: 'seq' }, cond: null, steps: [], aliases };
+    return { first: { table, access: 'seq' }, cond: null, steps: [], aliases, bitmaps: [] };
   }
-  const indexNode = node.type === 'Bitmap Heap Scan' ? bitmapIndex(node) : node;
+  const bitmap = node.type === 'Bitmap Heap Scan';
+  const indexNode = bitmap ? bitmapIndex(node) : node;
   const index = required(indexNode.index, indexNode.type, 'Index Name');
   return {
     first: { table, access: 'index', index },
     cond: indexNode.indexCond,
     steps: [],
     aliases,
+    bitmaps: bitmap ? [table] : [],
   };
 }
 
@@ -129,9 +133,14 @@ const append = (left: Part, right: Part, step: Step): Part => ({
   ...left,
   steps: [...left.steps, step],
   aliases: [...left.aliases, ...right.aliases],
+  bitmaps: [...left.bitmaps, ...right.bitmaps],
 });
 
-function part(node: PgNode): Part {
+/**
+ * The plan so far under `node`. With a LIMIT (`limited`), which input of a
+ * join streams decides its cost (ADR 0006, rule 9), so the inputs never swap.
+ */
+function part(node: PgNode, limited: boolean): Part {
   switch (node.type) {
     case 'Seq Scan':
     case 'Index Scan':
@@ -145,11 +154,18 @@ function part(node: PgNode): Part {
     case 'Memoize':
     case 'Sort':
     case 'Incremental Sort':
-      return part(single(node));
+      return part(single(node), limited);
+    case 'Limit':
+      throw new Error('A Limit is in the plan space only at the top of the plan');
     case 'Hash Join':
     case 'Merge Join': {
-      const [outer, inner] = pair(node);
-      // Both are symmetric in the cost model, so the joined side is the left.
+      const [outer, inner] = pair(node, limited);
+      if (limited && inner.steps.length > 0) {
+        throw new Error(
+          `The inner input of ${node.type} is a join, but with a LIMIT the outer input must be the join, since it is the one that streams`,
+        );
+      }
+      // Without a LIMIT both are symmetric in the cost model, so the joined side is the left.
       const [left, right] = inner.steps.length === 0 ? [outer, inner] : [inner, outer];
       if (right.steps.length > 0) {
         throw new Error(`Both inputs of ${node.type} are joins, so the plan is not left-deep`);
@@ -160,7 +176,7 @@ function part(node: PgNode): Part {
       });
     }
     case 'Nested Loop': {
-      const [outer, inner] = pair(node);
+      const [outer, inner] = pair(node, limited);
       if (inner.steps.length > 0) {
         throw new Error('The inner input of Nested Loop is a join, so the plan is not left-deep');
       }
@@ -190,11 +206,19 @@ const summary = (node: PgNode): ExplainNode => ({
 /**
  * PostgreSQL's plan from `output`, the parsed output of
  * `EXPLAIN (FORMAT JSON)`, as a plan in the plan space and an EXPLAIN summary.
+ * A query with a LIMIT (`limited`) has a Limit node at the top of its plan.
+ * `bitmaps` names the tables read by a Bitmap Heap Scan.
  */
-export function mapExplain(output: unknown): { plan: Plan; explain: ExplainNode } {
+export function mapExplain(
+  output: unknown,
+  limited = false,
+): { plan: Plan; explain: ExplainNode; bitmaps: readonly string[] } {
   const root: unknown = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
   if (!isObject(root)) throw new Error('EXPLAIN output must be one plan, in FORMAT JSON');
   const node = readNode(root['Plan']);
-  const { first, steps } = part(node);
-  return { plan: { first, steps }, explain: summary(node) };
+  if (limited && node.type !== 'Limit') {
+    throw new Error(`The query has a LIMIT, but PostgreSQL's plan starts with ${node.type}`);
+  }
+  const { first, steps, bitmaps } = part(limited ? single(node) : node, limited);
+  return { plan: { first, steps }, explain: summary(node), bitmaps };
 }

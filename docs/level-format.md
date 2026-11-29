@@ -204,18 +204,25 @@ levels the authoring pipeline writes it.
 [`authoring/explain.ts`](../authoring/explain.ts) maps `EXPLAIN (FORMAT JSON)`
 into the plan space; `explain` keeps every node.
 
-| EXPLAIN node                                              | In `plan`                                                                                     |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Seq Scan                                                  | `seq` scan                                                                                    |
-| Index Scan, Index Only Scan, Bitmap Heap Scan (one index) | `index` scan                                                                                  |
-| Hash Join, Merge Join                                     | `hash`, `merge`; the input that is a join comes first, as both are symmetric in cost          |
-| Nested Loop                                               | `indexNestedLoop` if its inner index scan's condition names an outer table, else `nestedLoop` |
-| Hash, Materialize, Memoize                                | Folded into their join                                                                        |
-| Sort, Incremental Sort                                    | Dropped: the cost model adds sorts where they are needed                                      |
-| BitmapAnd, BitmapOr, Gather, Gather Merge, any other node | Authoring fails, naming the node                                                              |
+| EXPLAIN node                                              | In `plan`                                                                                                                                              |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Seq Scan                                                  | `seq` scan                                                                                                                                             |
+| Index Scan, Index Only Scan, Bitmap Heap Scan (one index) | `index` scan                                                                                                                                           |
+| Hash Join, Merge Join                                     | `hash`, `merge`; the input that is a join comes first, as both are symmetric in cost; with a `LIMIT`, the outer input comes first and must be the join |
+| Nested Loop                                               | `indexNestedLoop` if its inner index scan's condition names an outer table, else `nestedLoop`                                                          |
+| Hash, Materialize, Memoize                                | Folded into their join                                                                                                                                 |
+| Sort, Incremental Sort                                    | Dropped: the cost model adds sorts where they are needed                                                                                               |
+| Limit                                                     | Dropped at the top of the plan of a query with a `LIMIT`; anywhere else, authoring fails                                                               |
+| BitmapAnd, BitmapOr, Gather, Gather Merge, any other node | Authoring fails, naming the node                                                                                                                       |
 
 A plan that joins two joins, or a nested loop whose inner input is a join, is
 not left-deep, and authoring fails.
+
+With a `LIMIT`, which input of a join streams decides its cost
+([ADR 0006](adr/0006-score-limit-where-plans-stop.md), rule 9). So a hash or
+merge join whose inner input is a join fails, instead of swapping its inputs.
+A Bitmap Heap Scan returns its rows in storage order, not in its index's
+order, so authoring also fails if one is a scan that the limit stops.
 
 Every level is authored with the settings in
 [`authoring/settings.ts`](../authoring/settings.ts), which `settings` records:

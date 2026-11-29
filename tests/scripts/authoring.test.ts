@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { EXAMPLE, authoringTargets, retry } from '../../scripts/lib/authoring.ts';
+import { EXAMPLE, LIMIT_EXAMPLE, authoringTargets, retry } from '../../scripts/lib/authoring.ts';
 
 describe('authoringTargets', () => {
-  it('writes the example, then one level file per spec, in name order', () => {
+  it('writes the examples, then one level file per spec, in name order', () => {
     expect(
       authoringTargets(
         [],
@@ -13,13 +13,14 @@ describe('authoringTargets', () => {
       ),
     ).toEqual([
       EXAMPLE,
+      LIMIT_EXAMPLE,
       { spec: 'levels/specs/one.yaml', level: 'levels/one.json' },
       { spec: 'levels/specs/two.yaml', level: 'levels/two.json' },
     ]);
   });
 
-  it('writes only the example when there are no specs', () => {
-    expect(authoringTargets([], [], [])).toEqual([EXAMPLE]);
+  it('writes only the examples when there are no specs', () => {
+    expect(authoringTargets([], [], [])).toEqual([EXAMPLE, LIMIT_EXAMPLE]);
   });
 
   it('fails on a level file with no spec', () => {

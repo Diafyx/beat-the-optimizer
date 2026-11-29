@@ -53,9 +53,9 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
   const { level } = spec;
   const wanted = statsColumns(spec);
   const stats = mapStats(measured.stats, wanted);
-  const { plan, explain } = mapExplain(measured.explain);
+  const { plan, explain, bitmaps } = mapExplain(measured.explain, level.limit !== undefined);
   const withoutCosts: Level = {
-    format: 1,
+    format: level.limit === undefined ? 1 : 2,
     id: level.id,
     title: level.title,
     story: level.story,
@@ -73,6 +73,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
     })),
     joins: level.joins,
     orderBy: level.orderBy,
+    ...(level.limit === undefined ? {} : { limit: level.limit }),
     locks: level.locks,
     cardinalities: measured.cardinalities,
     optimizer: {
@@ -85,11 +86,25 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
     explanation: level.explanation,
   };
   const best = bestPlan(withoutCosts);
+  const chosen = planCost(withoutCosts, plan);
+  // A Bitmap Heap Scan returns its rows in storage order, not in its index's
+  // order, so the cost model cannot say where it stops (ADR 0006, rule 9).
+  for (const operator of chosen.operators) {
+    if (
+      operator.kind === 'indexScan' &&
+      operator.stopped === true &&
+      bitmaps.includes(operator.table)
+    ) {
+      throw new Error(
+        `PostgreSQL reads ${operator.table} with a Bitmap Heap Scan that the LIMIT stops, but it returns rows in storage order, not in the order of ${operator.index}`,
+      );
+    }
+  }
   const written: Level = {
     ...withoutCosts,
     costs: {
       best: best.cost.total,
-      optimizer: planCost(withoutCosts, plan).total,
+      optimizer: chosen.total,
       bestPlan: best.plan,
     },
   };

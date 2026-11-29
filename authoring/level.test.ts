@@ -4,6 +4,7 @@ import { levelChecker } from '../scripts/lib/levels.ts';
 import { measure } from './counts.ts';
 import { postgresVersion, statsColumns, writeLevel, type Measured } from './level.ts';
 import { query } from './query.ts';
+import { datasetOf, levelFrom } from '../tests/engine/dataset.ts';
 import { SETTINGS } from './settings.ts';
 import { parseSpec, type Spec } from './spec.ts';
 
@@ -157,6 +158,133 @@ describe('writeLevel', () => {
     expect(() =>
       writeLevel(example, { ...measured, settings: { ...SETTINGS, jit: 'on' } }),
     ).toThrow('jit is "on", not off');
+  });
+});
+
+describe('writeLevel with a LIMIT', () => {
+  const limited = parseSpec(
+    readFileSync(new URL('fixtures/limit-spec.yaml', import.meta.url), 'utf8'),
+  );
+  // True counts from the generated rows, measured as authoring would (ADR 0006, rule 8).
+  const { cardinalities } = levelFrom(datasetOf(limited));
+  const explain: unknown = JSON.parse(
+    readFileSync(new URL('fixtures/explain/limit.json', import.meta.url), 'utf8'),
+  );
+  const withLimit: Measured = { ...measured, stats: null, explain, cardinalities };
+
+  it('writes a format 2 level with the limit and its stops', () => {
+    const level = writeLevel(limited, withLimit);
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level).toMatchObject({ format: 2, limit: 5, id: 'first-small-orders' });
+    expect(level.sql.split('\n').at(-1)).toBe('LIMIT 5');
+    expect(level.cardinalities.stops).toHaveLength(4);
+    expect(level.optimizer.plan.steps).toEqual([
+      { join: 'indexNestedLoop', table: 'orders', index: 'orders_customer_id_idx' },
+    ]);
+  });
+
+  it('fails when a Bitmap Heap Scan is a scan the limit stops', () => {
+    const bitmap = [
+      {
+        Plan: {
+          'Node Type': 'Limit',
+          'Plan Rows': 5,
+          'Total Cost': 3,
+          Plans: [
+            {
+              'Node Type': 'Nested Loop',
+              'Plan Rows': 39,
+              'Total Cost': 26,
+              Plans: [
+                {
+                  'Node Type': 'Bitmap Heap Scan',
+                  'Relation Name': 'customers',
+                  Alias: 'customers',
+                  'Plan Rows': 24,
+                  'Total Cost': 2,
+                  Plans: [
+                    {
+                      'Node Type': 'Bitmap Index Scan',
+                      'Index Name': 'customers_pkey',
+                      'Plan Rows': 30,
+                      'Total Cost': 1,
+                    },
+                  ],
+                },
+                {
+                  'Node Type': 'Index Scan',
+                  'Relation Name': 'orders',
+                  Alias: 'orders',
+                  'Index Name': 'orders_customer_id_idx',
+                  'Index Cond': '(customer_id = customers.customer_id)',
+                  'Plan Rows': 2,
+                  'Total Cost': 1,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+    expect(() => writeLevel(limited, { ...withLimit, explain: bitmap })).toThrow(
+      new Error(
+        'PostgreSQL reads customers with a Bitmap Heap Scan that the LIMIT stops, but it returns rows in storage order, not in the order of customers_pkey',
+      ),
+    );
+  });
+
+  it('keeps a Bitmap Heap Scan that reads everything', () => {
+    // Under a hash join's Hash, the scan reads all of its rows before the first probe.
+    const hashed = [
+      {
+        Plan: {
+          'Node Type': 'Limit',
+          'Plan Rows': 5,
+          'Total Cost': 3,
+          Plans: [
+            {
+              'Node Type': 'Hash Join',
+              'Plan Rows': 39,
+              'Total Cost': 26,
+              Plans: [
+                {
+                  'Node Type': 'Seq Scan',
+                  'Relation Name': 'customers',
+                  Alias: 'customers',
+                  'Plan Rows': 24,
+                  'Total Cost': 2,
+                },
+                {
+                  'Node Type': 'Hash',
+                  'Plan Rows': 59,
+                  'Total Cost': 5,
+                  Plans: [
+                    {
+                      'Node Type': 'Bitmap Heap Scan',
+                      'Relation Name': 'orders',
+                      Alias: 'orders',
+                      'Plan Rows': 59,
+                      'Total Cost': 5,
+                      Plans: [
+                        {
+                          'Node Type': 'Bitmap Index Scan',
+                          'Index Name': 'orders_amount_idx',
+                          'Plan Rows': 59,
+                          'Total Cost': 1,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+    expect(writeLevel(limited, { ...withLimit, explain: hashed }).optimizer.plan.steps).toEqual([
+      { join: 'hash', scan: { table: 'orders', access: 'index', index: 'orders_amount_idx' } },
+    ]);
   });
 });
 

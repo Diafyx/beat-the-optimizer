@@ -93,18 +93,19 @@ Weights need not add up to 100. A `weighted` column of 1,000 rows with weights
 
 ### Level
 
-| Field         | Type                     | Meaning                                                                                |
-| ------------- | ------------------------ | -------------------------------------------------------------------------------------- |
-| `id`          | string                   | The level's stable slug, such as `one-customer`                                        |
-| `title`       | string                   | Shown as the level's name                                                              |
-| `story`       | array of strings         | Paragraphs shown before the puzzle                                                     |
-| `select`      | array of column refs     | The columns the query returns                                                          |
-| `filters`     | array of filters         | Predicates on one column each; a row must pass all of them                             |
-| `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, as in level files                |
-| `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending                                               |
-| `locks`       | array of locks           | As in [level files](level-format.md#locks)                                             |
-| `stats`       | array of column refs     | The columns whose statistics the player is shown; the others have `stats: null`        |
-| `explanation` | array of strings         | Paragraphs shown after the run, written once PostgreSQL's plan and estimates are known |
+| Field         | Type                     | Meaning                                                                                                     |
+| ------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `id`          | string                   | The level's stable slug, such as `one-customer`                                                             |
+| `title`       | string                   | Shown as the level's name                                                                                   |
+| `story`       | array of strings         | Paragraphs shown before the puzzle                                                                          |
+| `select`      | array of column refs     | The columns the query returns                                                                               |
+| `filters`     | array of filters         | Predicates on one column each; a row must pass all of them                                                  |
+| `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, as in level files                                     |
+| `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending                                                                    |
+| `limit`       | integer, optional        | The query's `LIMIT`; the level file is then format 2 ([ADR 0006](adr/0006-score-limit-where-plans-stop.md)) |
+| `locks`       | array of locks           | As in [level files](level-format.md#locks)                                                                  |
+| `stats`       | array of column refs     | The columns whose statistics the player is shown; the others have `stats: null`                             |
+| `explanation` | array of strings         | Paragraphs shown after the run, written once PostgreSQL's plan and estimates are known                      |
 
 A column ref is `{ table, column }`. A filter is
 `{ table, column, op, value }` with `op` one of `=`, `<`, `<=`, `>` and `>=`,
@@ -188,9 +189,11 @@ before anything is written.
 ## Authoring
 
 `npm run author-level` writes `levels/<name>.json` for each
-`levels/specs/<name>.yaml`, and `authoring/fixtures/example-level.json` from
-the example spec, so that changes to the pipeline run against PostgreSQL even
-without levels. It fails if a level file in `levels/` has no spec. It needs
+`levels/specs/<name>.yaml`, and the two example levels in `authoring/fixtures/`
+from their specs, so that changes to the pipeline run against PostgreSQL even
+without levels. `limit-spec.yaml` has a `LIMIT`; a unit test measures its
+stops on the generated rows too, and compares them with the ones PostgreSQL
+measured in `limit-level.json`. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
 
@@ -200,8 +203,14 @@ variables of a superuser. It:
    `load.sql` there;
 3. runs `ANALYZE` on the tables, then `after-analyze.sql`;
 4. reads the PostgreSQL version, the settings, the statistics of the
-   `level.stats` columns, the true counts, and `EXPLAIN (FORMAT JSON)` of the
-   level's query;
+   `level.stats` columns, `EXPLAIN (FORMAT JSON)` of the level's query, and the
+   true counts. With a `LIMIT`, it then measures each stop that
+   [`neededStops`](../src/engine/stops.ts) lists
+   ([ADR 0006](adr/0006-score-limit-where-plans-stop.md), rule 8). One query
+   finds the stop's row, ordered by the stream order with
+   `OFFSET k − 1 LIMIT 1`, and returns each table's `ctid` and the values the
+   counts compare with. Each count is then a `SELECT count(*)` with a row
+   comparison, such as `(orders.created_at, orders.ctid) <= ('2026-03-01', '(4,7)'::tid)`;
 5. builds the level in [`authoring/level.ts`](../authoring/level.ts), with
    costs from the engine, fails if it breaks any rule of the
    [level format](level-format.md), and writes it formatted by Prettier.

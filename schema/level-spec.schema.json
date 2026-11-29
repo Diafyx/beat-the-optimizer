@@ -69,6 +69,11 @@
         "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
         "joins": { "type": "array", "items": { "$ref": "level.schema.json#/$defs/join" } },
         "orderBy": { "$ref": "level.schema.json#/properties/orderBy" },
+        "limit": {
+          "description": "The query's LIMIT, if it has one. The level file is then format 2 (ADR 0006).",
+          "type": "integer",
+          "minimum": 1
+        },
         "locks": { "$ref": "level.schema.json#/properties/locks" },
         "stats": {
           "description": "The columns whose statistics the player is shown.",

@@ -305,15 +305,31 @@ describe('planStream', () => {
     expect(planStream(bigCo, lookup)).toEqual({
       order: both,
       start: { kind: 'scan', scan: seq('customers') },
+      startColumn: null,
       from: 0,
-      steps: [{ table: 'orders', outer: ['customers'], column: 'customer_id' }],
+      steps: [
+        {
+          table: 'orders',
+          outer: ['customers'],
+          column: 'customer_id',
+          outerColumn: { table: 'customers', column: 'customer_id' },
+        },
+      ],
       merges: [],
     });
     expect(planStream(bigCo, plan(seq('orders'), merge(seq('customers'))))).toEqual({
       order: ['orders', 'customers'],
       start: { kind: 'sort', before: 'customers' },
+      startColumn: { table: 'orders', column: 'customer_id' },
       from: 0,
-      steps: [{ table: 'customers', outer: ['orders'], column: 'customer_id' }],
+      steps: [
+        {
+          table: 'customers',
+          outer: ['orders'],
+          column: 'customer_id',
+          outerColumn: { table: 'orders', column: 'customer_id' },
+        },
+      ],
       merges: [0],
     });
     expect(planStream(firstOrders, merged)?.merges).toEqual([0]);

@@ -36,6 +36,7 @@ describe('mapExplain', () => {
     expect(mapExplain(explain)).toEqual({
       plan: level.optimizer.plan,
       explain: level.optimizer.explain,
+      bitmaps: [],
     });
   });
 
@@ -235,5 +236,88 @@ describe('mapExplain', () => {
     ['a list of something else', ['Seq Scan']],
   ])('fails on output that is %s', (_, value) => {
     expect(() => mapExplain(value)).toThrow('EXPLAIN output must be one plan, in FORMAT JSON');
+  });
+});
+
+describe('mapExplain with a LIMIT (ADR 0006, rule 9)', () => {
+  const limited = (root: Node) => mapExplain(output(root), true);
+  const join = (type: string, outer: Node, inner: Node) => node(type, {}, outer, inner);
+
+  it('maps the plan under a Limit at the top, and keeps the Limit in the summary', () => {
+    const explain: unknown = JSON.parse(
+      readFileSync(new URL('fixtures/explain/limit.json', import.meta.url), 'utf8'),
+    );
+    const { plan: mapped, explain: summary, bitmaps } = mapExplain(explain, true);
+    expect(mapped).toEqual({
+      first: { table: 'customers', access: 'seq' },
+      steps: [{ join: 'indexNestedLoop', table: 'orders', index: 'orders_customer_id_idx' }],
+    });
+    expect(summary).toMatchObject({ nodeType: 'Limit', estimatedRows: 5, relation: null });
+    expect(summary.children[0]?.nodeType).toBe('Nested Loop');
+    expect(bitmaps).toEqual([]);
+  });
+
+  it('keeps the outer input of a hash join first, even when it is a scan', () => {
+    const three = join(
+      'Hash Join',
+      join('Hash Join', seq('a'), node('Hash', {}, seq('b'))),
+      node('Hash', {}, seq('c')),
+    );
+    expect(limited(node('Limit', {}, three)).plan.steps).toEqual([
+      { join: 'hash', scan: { table: 'b', access: 'seq' } },
+      { join: 'hash', scan: { table: 'c', access: 'seq' } },
+    ]);
+    expect(limited(node('Limit', {}, join('Merge Join', seq('a'), seq('b')))).plan).toEqual({
+      first: { table: 'a', access: 'seq' },
+      steps: [{ join: 'merge', scan: { table: 'b', access: 'seq' } }],
+    });
+  });
+
+  it('names the tables read by a Bitmap Heap Scan', () => {
+    const bitmap = node(
+      'Bitmap Heap Scan',
+      { 'Relation Name': 'a', Alias: 'a' },
+      index('Bitmap Index Scan', 'a', 'a_id_idx'),
+    );
+    expect(
+      limited(node('Limit', {}, join('Hash Join', bitmap, node('Hash', {}, seq('b'))))).bitmaps,
+    ).toEqual(['a']);
+  });
+
+  it.each<[string, Node, boolean, string]>([
+    [
+      'a query with a LIMIT whose plan has no Limit',
+      seq('a'),
+      true,
+      "The query has a LIMIT, but PostgreSQL's plan starts with Seq Scan",
+    ],
+    [
+      'a Limit in a query without one',
+      node('Limit', {}, seq('a')),
+      false,
+      'A Limit is in the plan space only at the top of the plan',
+    ],
+    [
+      'a Limit below the top',
+      node('Limit', {}, join('Hash Join', node('Limit', {}, seq('a')), node('Hash', {}, seq('b')))),
+      true,
+      'A Limit is in the plan space only at the top of the plan',
+    ],
+    [
+      'a hash join whose inner input is a join',
+      node(
+        'Limit',
+        {},
+        join(
+          'Hash Join',
+          seq('c'),
+          node('Hash', {}, join('Hash Join', seq('a'), node('Hash', {}, seq('b')))),
+        ),
+      ),
+      true,
+      'The inner input of Hash Join is a join, but with a LIMIT the outer input must be the join, since it is the one that streams',
+    ],
+  ])('fails on %s', (_, root, withLimit, message) => {
+    expect(() => mapExplain(output(root), withLimit)).toThrow(new Error(message));
   });
 });

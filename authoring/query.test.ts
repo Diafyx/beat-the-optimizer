@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { at } from './generate.ts';
-import { levelSql, query, tableFilter } from './query.ts';
+import { levelSql, query, scoring, tableFilter } from './query.ts';
 import { parseSpec, type Spec } from './spec.ts';
 
 const example = parseSpec(
@@ -64,6 +64,14 @@ describe('levelSql', () => {
     );
   });
 
+  it('ends a query with a LIMIT', () => {
+    const limited = { ...example, level: { ...example.level, limit: 10 } };
+    expect(levelSql(limited).split('\n').slice(-2)).toEqual([
+      'ORDER BY orders.created_at',
+      'LIMIT 10',
+    ]);
+  });
+
   it('builds a query on one table without ORDER BY', () => {
     expect(levelSql(one)).toBe(
       "SELECT customers.name\nFROM customers\nWHERE customers.country IN ('IS', 'o''k')",
@@ -110,5 +118,37 @@ describe('query', () => {
       ],
       joins: example.level.joins,
     });
+  });
+});
+
+describe('scoring', () => {
+  const cardinalities = { scans: [], joins: [], lookups: [] };
+
+  it('gives the cost model the tables, joins, ORDER BY and counts', () => {
+    expect(scoring(example, cardinalities)).toEqual({
+      tables: [
+        {
+          name: 'customers',
+          rows: 20,
+          storedOrder: 'customer_id',
+          indexes: [{ name: 'customers_pkey', column: 'customer_id' }],
+        },
+        {
+          name: 'orders',
+          rows: 200,
+          storedOrder: null,
+          indexes: [{ name: 'orders_customer_id_idx', column: 'customer_id' }],
+        },
+      ],
+      joins: example.level.joins,
+      orderBy: example.level.orderBy,
+      cardinalities,
+    });
+  });
+
+  it('gives it the limit too', () => {
+    expect(
+      scoring({ ...example, level: { ...example.level, limit: 3 } }, cardinalities).limit,
+    ).toBe(3);
   });
 });

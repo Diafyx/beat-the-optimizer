@@ -3,7 +3,7 @@
  * some plan in the plan space stops in, with what each count can be at most.
  */
 import { planStream, type Stream, type StreamStart } from './cost.ts';
-import type { Level, StopStart, Table } from './level.ts';
+import type { ColumnRef, ScoredTable, Scoring, StopStart } from './level.ts';
 import { enumeratePlans } from './plans.ts';
 
 /** A step of a needed stop: the counts it needs, and their values without the limit. */
@@ -11,6 +11,9 @@ export interface NeededStep {
   readonly table: string;
   /** The tables joined before it. */
   readonly outer: readonly string[];
+  /** The join column: the table's, and the one of `outer` it equals. */
+  readonly column: string;
+  readonly outerColumn: ColumnRef;
   /** The indexes on its join column: one fetched count each, and one merge count. */
   readonly indexes: readonly string[];
   /** Whether a plan reads this step with a merge join, so the stop needs its counts. */
@@ -33,6 +36,8 @@ export interface NeededStep {
 export interface NeededStop {
   readonly order: readonly string[];
   readonly start: StreamStart;
+  /** The column the stream's order begins with, or null for storage order. */
+  readonly startColumn: ColumnRef | null;
   readonly steps: readonly NeededStep[];
   readonly most: {
     /** What the start scan reads without the limit; null for a sort start. */
@@ -52,13 +57,13 @@ function find<T>(items: readonly T[], match: (item: T) => boolean, what: string)
 
 /** The counts without the limit that the stops are bounded by. */
 class Counts {
-  private readonly level: Level;
+  private readonly level: Scoring;
 
-  constructor(level: Level) {
+  constructor(level: Scoring) {
     this.level = level;
   }
 
-  table(name: string): Table {
+  table(name: string): ScoredTable {
     return find(this.level.tables, (table) => table.name === name, `table ${name}`);
   }
 
@@ -121,7 +126,7 @@ export function stopKey(order: readonly string[], start: StopStart | StreamStart
  * LIMIT, or when the query returns fewer rows than the limit, since then
  * nothing stops. Throws if the level lacks a count without the limit.
  */
-export function neededStops(level: Level): NeededStop[] {
+export function neededStops(level: Scoring): NeededStop[] {
   const counts = new Counts(level);
   const all = level.tables.map(({ name }) => name);
   if (level.limit === undefined || counts.rows(all) < level.limit) {
@@ -139,12 +144,13 @@ export function neededStops(level: Level): NeededStop[] {
       streams.set(key, found);
     }
   }
-  return [...streams.values()].map(({ order, start, steps, needs }) => {
+  return [...streams.values()].map(({ order, start, startColumn, steps, needs }) => {
     const from = order.length - steps.length;
     const first = start.kind === 'scan' ? start.scan : null;
     return {
       order,
       start,
+      startColumn,
       most: {
         scanned:
           first === null
@@ -154,7 +160,7 @@ export function neededStops(level: Level): NeededStop[] {
               : counts.matched(first.table, first.index),
         rows: counts.rows(order.slice(0, from)),
       },
-      steps: steps.map(({ table: name, outer, column }, i): NeededStep => {
+      steps: steps.map(({ table: name, outer, column, outerColumn }, i): NeededStep => {
         const table = counts.table(name);
         const indexes = table.indexes
           .filter((index) => index.column === column)
@@ -162,6 +168,8 @@ export function neededStops(level: Level): NeededStop[] {
         return {
           table: name,
           outer,
+          column,
+          outerColumn,
           indexes,
           merge: needs.has(i),
           storedInOrder: table.storedOrder === column,
