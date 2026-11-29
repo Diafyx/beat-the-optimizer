@@ -8,6 +8,8 @@ import { renderPlanBuilder } from './plan-builder.ts';
 import { renderRun } from './run.ts';
 
 const example = JSON.parse(readFileSync('tests/fixtures/example-level.json', 'utf8')) as Level;
+/** The authored example with a LIMIT: five small orders, in customer order. */
+const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', 'utf8')) as Level;
 
 const text = (element: HTMLElement): string => element.textContent.replace(/\s+/g, ' ');
 
@@ -115,6 +117,40 @@ describe('renderLevel', () => {
     expect(shown).not.toContain('Correlation');
   });
 
+  it('shows what the LIMIT means for a plan, after the order', () => {
+    const view = renderLevel(limited);
+    expect(view.querySelector('pre code')?.textContent).toMatch(/\nLIMIT 5$/);
+    expect(headings(view, 'h3')).toEqual(['The query', 'The tables', 'Joins', 'Order', 'Limit']);
+    const part = must(view.querySelectorAll<HTMLDetailsElement>('details')[4]);
+    expect(part.open).toBe(false);
+    expect([...part.querySelectorAll('p')].map((p) => text(p))).toEqual([
+      'The query returns the first 5 rows in order of customers.customer_id. A plan whose rows come out in that order stops as soon as it has 5.',
+      'A sort, the hashed side of a hash join and the inner side of a nested loop still read all of their input first.',
+    ]);
+  });
+
+  it.each<[string, Partial<Level>, string]>([
+    [
+      'without an ORDER BY',
+      { orderBy: null },
+      'The query returns any 5 rows. A plan stops as soon as it has 5.',
+    ],
+    [
+      'of one row',
+      { orderBy: null, limit: 1 },
+      'The query returns any 1 row. A plan stops as soon as it has 1.',
+    ],
+    [
+      'of one row in order',
+      { limit: 1 },
+      'The query returns the first row in order of customers.customer_id. A plan whose rows come out in that order stops as soon as it has 1.',
+    ],
+  ])('shows a LIMIT %s', (_, change, shown) => {
+    const view = renderLevel({ ...limited, ...change });
+    expect(headings(view, 'h3').at(-1)).toBe('Limit');
+    expect(text(must(view.querySelector<HTMLElement>('details:last-of-type p')))).toBe(shown);
+  });
+
   it('describes every kind of lock', () => {
     const locks: Lock[] = [
       { kind: 'joinOrder', tables: ['books', 'authors'] },
@@ -144,8 +180,11 @@ describe('renderLevel', () => {
 
   // docs/level-format.md: these give away the answer before the run.
   it('never reads before a run what PostgreSQL chose, the true counts, the costs or the explanation', async () => {
-    for (const id of LEVEL_IDS) {
-      const level = must(await loadLevel(id));
+    const levels = [
+      ...(await Promise.all(LEVEL_IDS.map(async (id) => must(await loadLevel(id))))),
+      limited,
+    ];
+    for (const level of levels) {
       const hidden = ['cardinalities', 'optimizer', 'costs', 'explanation'];
       const guarded = new Proxy(level, {
         get(target, key, receiver) {
@@ -154,7 +193,12 @@ describe('renderLevel', () => {
         },
       });
       expect(renderLevel(guarded).querySelector('h2')?.textContent).toBe(level.title);
-      expect(renderPlanBuilder(guarded).querySelector('h3')).not.toBeNull();
+      const builder = renderPlanBuilder(guarded);
+      // Up to the review, which says whether the plan can stop at a LIMIT.
+      for (let i = 0; i < 12 && builder.querySelector('.summary') === null; i += 1) {
+        builder.querySelector<HTMLButtonElement>('.answer:not(:disabled)')?.click();
+      }
+      expect(builder.querySelector('.summary')).not.toBeNull();
       // Until the player presses Run.
       renderRun(guarded).setPlan(level.costs.bestPlan);
     }

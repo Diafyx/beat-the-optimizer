@@ -132,13 +132,24 @@ export function joinPredicate(
     : [predicate.right, predicate.left];
 }
 
-interface ScanResult {
-  readonly operator: Operator & { readonly kind: 'seqScan' | 'indexScan' };
-  readonly rows: number;
+/**
+ * A scan as a plan reads it, from the tables and indexes alone: shaping a
+ * plan reads no counts, so the game can show a plan's shape before a run.
+ */
+interface ScanShape {
+  readonly table: ScoredTable;
+  /** An index scan's index; null for a seq scan. */
+  readonly index: Index | null;
   /** The column the output is in order of, or null. */
   readonly order: string | null;
   /** An index scan's column; null for a seq scan. */
   readonly indexColumn: ColumnRef | null;
+}
+
+/** A scan with its counts: the operator, and the rows it returns. */
+interface ScanResult {
+  readonly operator: Operator & { readonly kind: 'seqScan' | 'indexScan' };
+  readonly rows: number;
 }
 
 /** A step of a plan, checked and with its sorts known, before it is costed. */
@@ -158,12 +169,12 @@ type StepShape = {
   | {
       readonly lookup: false;
       readonly step: Step & { readonly join: 'hash' | 'nestedLoop' | 'merge' };
-      readonly scan: ScanResult;
+      readonly scan: ScanShape;
     }
 );
 
 interface Shape {
-  readonly first: ScanResult;
+  readonly first: ScanShape;
   readonly steps: readonly StepShape[];
   /** The ORDER BY column, if the result needs a sort for it; else null. */
   readonly sortFor: ColumnRef | null;
@@ -312,7 +323,8 @@ class PlanCoster {
   cost(plan: Plan): PlanCost {
     const shape = this.shape(plan);
     const last = shape.steps.at(-1);
-    const result = last === undefined ? shape.first.rows : this.joinRows(last.joined);
+    const first = this.counted(shape.first);
+    const result = last === undefined ? first.rows : this.joinRows(last.joined);
     const limit = this.level.limit;
     // A query that returns fewer rows than its limit never stops (rule 1).
     const stops = limit !== undefined && result >= limit;
@@ -321,11 +333,11 @@ class PlanCoster {
     const from = stream?.from ?? shape.steps.length;
 
     if (stop?.start.kind === 'scan') {
-      this.push(stopped(shape.first, stop.start.scanned, at(stop.rows, 0, 'stop rows')));
+      this.push(stopped(first, stop.start.scanned, at(stop.rows, 0, 'stop rows')));
     } else {
-      this.push(shape.first.operator);
+      this.push(first.operator);
     }
-    let rows = shape.first.rows;
+    let rows = first.rows;
 
     shape.steps.forEach((shaped, i) => {
       const { table, joined } = shaped;
@@ -350,7 +362,8 @@ class PlanCoster {
               ).fetched;
         joinCost = RANDOM_ACCESS * (outerRows + fetched);
       } else {
-        const { step, scan: inner } = shaped;
+        const { step } = shaped;
+        const inner = this.counted(shaped.scan);
         if (step.join === 'merge') {
           joinCost = this.merge(shaped, inner, rows, counts?.step ?? null, outerRows);
         } else {
@@ -492,25 +505,32 @@ class PlanCoster {
     ).rows;
   }
 
-  private scan(scan: Scan): ScanResult {
+  private scan(scan: Scan): ScanShape {
     const table = this.table(scan.table);
+    if (scan.access === 'seq') {
+      const order = table.storedOrder === null ? null : `${table.name}.${table.storedOrder}`;
+      return { table, index: null, order, indexColumn: null };
+    }
+    const index = this.index(table, scan.index);
+    return {
+      table,
+      index,
+      order: `${table.name}.${index.column}`,
+      indexColumn: { table: table.name, column: index.column },
+    };
+  }
+
+  /** A scan's operator and rows, from the level's counts. */
+  private counted({ table, index }: ScanShape): ScanResult {
     const cardinality = find(
       this.level.cardinalities.scans,
       (entry) => entry.table === table.name,
       `scan cardinality for ${table.name}`,
     );
     const rows = cardinality.filtered;
-
-    if (scan.access === 'seq') {
-      return {
-        operator: { kind: 'seqScan', table: table.name, rows, cost: table.rows },
-        rows,
-        order: table.storedOrder === null ? null : `${table.name}.${table.storedOrder}`,
-        indexColumn: null,
-      };
+    if (index === null) {
+      return { operator: { kind: 'seqScan', table: table.name, rows, cost: table.rows }, rows };
     }
-
-    const index = this.index(table, scan.index);
     const matched = find(
       cardinality.indexes,
       (entry) => entry.index === index.name,
@@ -527,8 +547,6 @@ class PlanCoster {
         cost: (inOrder ? 1 : RANDOM_ACCESS) * matched,
       },
       rows,
-      order: `${table.name}.${index.column}`,
-      indexColumn: { table: table.name, column: index.column },
     };
   }
 }
@@ -547,7 +565,9 @@ export function planCost(level: Scoring, plan: Plan): PlanCost {
 
 /**
  * The stream a LIMIT would stop `plan` in, or null if the plan sorts for
- * ORDER BY and so reads everything (ADR 0006, rules 2 and 3).
+ * ORDER BY and so reads everything (ADR 0006, rules 2 and 3). It reads only
+ * the tables, indexes, joins and ORDER BY, never the counts, so the game can
+ * show it before a run.
  */
 export function planStream(level: Scoring, plan: Plan): Stream | null {
   return new PlanCoster(level).stream(plan);

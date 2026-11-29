@@ -334,6 +334,23 @@ describe('planStream', () => {
     });
     expect(planStream(firstOrders, merged)?.merges).toEqual([0]);
   });
+
+  // The game shows whether a plan can stop before the run, so it must not read the counts.
+  it('reads no counts: only the tables, indexes, joins and ORDER BY', () => {
+    const blind = (level: Level): Level => ({
+      ...level,
+      cardinalities: { scans: [], joins: [], lookups: [], stops: [] },
+    });
+    for (const [level, p] of [
+      [refunds, plan(byStatus)],
+      [refunds, plan(byDate)],
+      [bigCo, lookup],
+      [bigCo, plan(seq('orders'), merge(seq('customers')))],
+      [firstOrders, merged],
+    ] as const) {
+      expect(planStream(blind(level), p)).toEqual(planStream(level, p));
+    }
+  });
 });
 
 describe('planCost with LIMIT: a level that lacks a stop count', () => {

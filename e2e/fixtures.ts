@@ -111,3 +111,18 @@ export async function playToReview(page: Page): Promise<void> {
   }
   await expect(title).toHaveText('Your plan');
 }
+
+/** The authored example level with a LIMIT. It is not one of the game's levels. */
+export const LIMIT_LEVEL = 'authoring/fixtures/limit-level.json';
+
+/**
+ * Serves the level file `file` in place of the level `id`, so a test can play
+ * a level that is not in the game. The build has each level in a chunk of its
+ * own, named after it (src/levels.ts).
+ */
+export async function serveLevel(page: Page, file: string, id = 'needle'): Promise<void> {
+  const level = readFileSync(file, 'utf8');
+  await page.route(new RegExp(`/assets/${id}-[\\w-]+\\.js$`), (route) =>
+    route.fulfill({ contentType: 'text/javascript', body: `export default ${level};` }),
+  );
+}

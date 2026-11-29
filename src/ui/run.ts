@@ -1,10 +1,10 @@
 /**
  * Running a plan, as a race against the Optimizer: the start lights, then two
  * lanes fill with the points (rows touched) of each plan, and the cheaper
- * plan finishes first. Then the result: a yellow flag when the Optimizer's
- * estimate was off by 3 times or more, the verdict, the timing tower and,
- * folded away, why. Nothing hidden before the run (docs/level-format.md) is
- * read until the player races.
+ * plan finishes first. Under a LIMIT, a lane whose plan stops early says so.
+ * Then the result: a yellow flag when the Optimizer's estimate was off by 3
+ * times or more, the verdict, the timing tower and, folded away, why. Nothing
+ * hidden before the run (docs/level-format.md) is read until the player races.
  */
 import { planCost, type Level, type Operator, type Plan } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
@@ -34,7 +34,21 @@ const METHODS = {
 export const timesBest = (cost: number, best: number): string =>
   `${formatRatio(cost / Math.max(best, 1))} best`;
 
+const rows = (n: number): string => `${formatCount(n)} ${n === 1 ? 'row' : 'rows'}`;
+
+/** What an operator did, and under a LIMIT whether it stopped early or kept only the first rows. */
 function operatorLabel(operator: Operator): Child[] {
+  const label = operatorName(operator);
+  if (operator.kind === 'sort' && operator.keep !== undefined) {
+    return [...label, `, keeping the first ${rows(operator.keep)}`];
+  }
+  if (operator.stopped === true && operator.kind !== 'joinOutput') {
+    return [...label, `, stopped after ${rows(operator.rows)}`];
+  }
+  return label;
+}
+
+function operatorName(operator: Operator): Child[] {
   switch (operator.kind) {
     case 'seqScan':
       return ['Seq scan of ', code(operator.table)];
@@ -74,7 +88,26 @@ function verdict(yours: number, optimizer: number, best: number): string {
   return yours === best ? `${against} Yours is the perfect plan.` : against;
 }
 
-function result(level: Level, yours: number, operators: readonly Operator[]): HTMLElement[] {
+const stops = (operators: readonly Operator[]): boolean =>
+  operators.some(({ stopped }) => stopped === true);
+
+/** Which plans stopped at the LIMIT, such as `Both plans stopped as soon as they had 5 rows.` */
+export function stopNote(limit: number, yours: boolean, theirs: boolean): string {
+  const had = rows(limit);
+  if (yours && theirs) return `Both plans stopped as soon as they had ${had}.`;
+  if (yours)
+    return `Your plan stopped as soon as it had ${had}. The Optimizer’s did not stop early.`;
+  if (theirs)
+    return `The Optimizer’s plan stopped as soon as it had ${had}. Yours did not stop early.`;
+  return 'Neither plan stopped early.';
+}
+
+function result(
+  level: Level,
+  yours: number,
+  operators: readonly Operator[],
+  theirs: readonly Operator[],
+): HTMLElement[] {
   const { best, optimizer } = level.costs;
   const miss = worstMiss(level);
   const row = (name: string, cost: number): HTMLElement =>
@@ -94,6 +127,9 @@ function result(level: Level, yours: number, operators: readonly Operator[]): HT
       { class: yours > optimizer ? 'verdict lose' : 'verdict' },
       verdict(yours, optimizer, best),
     ),
+    ...(level.limit === undefined
+      ? []
+      : [el('p', { class: 'stops' }, stopNote(level.limit, stops(operators), stops(theirs)))]),
     el(
       'table',
       { class: 'costs' },
@@ -133,11 +169,15 @@ function result(level: Level, yours: number, operators: readonly Operator[]): HT
   ];
 }
 
-/** A lane of the race: who, the points so far, a strip that fills, and the place. */
-function lane(name: string, kind: string) {
+/**
+ * A lane of the race: who, the points so far, a strip that fills, and the
+ * place. Under a LIMIT, a line under the strip says where the plan stopped.
+ */
+function lane(name: string, kind: string, limited: boolean) {
   const count = el('span', { class: 'count' });
   const place = el('span', { class: 'place' });
   const fill = el('span');
+  const stop = el('span', { class: 'stop' });
   const element = el(
     'div',
     { class: `lane ${kind}` },
@@ -145,14 +185,18 @@ function lane(name: string, kind: string) {
     count,
     place,
     el('div', { class: 'strip' }, fill),
+    ...(limited ? [stop] : []),
   );
   return {
     element,
-    show(points: number, scale: number, finished: string): void {
+    /** `stopped` is the line for when the lane finishes, or '' for none. */
+    show(points: number, scale: number, finished: string, stopped: string): void {
       count.textContent = formatCount(points);
       fill.style.width = `${String((100 * points) / scale)}%`;
       place.textContent = finished;
       element.classList.toggle('done', finished !== '');
+      stop.textContent = finished === '' ? '' : stopped;
+      element.classList.toggle('stopped', stop.textContent !== '');
     },
   };
 }
@@ -196,8 +240,9 @@ export function renderRun(
     { class: 'lights' },
     ...Array.from({ length: LIGHTS }, () => el('span')),
   );
-  const you = lane('You', 'you');
-  const optimizer = lane('The Optimizer', 'optimizer');
+  const limited = level.limit !== undefined;
+  const you = lane('You', 'you', limited);
+  const optimizer = lane('The Optimizer', 'optimizer', limited);
   // The lanes only show the race; the result below says who won.
   const race = el(
     'div',
@@ -244,17 +289,20 @@ export function renderRun(
     update();
     const cost = planCost(level, chosen);
     const theirs = level.costs.optimizer;
+    const theirOperators = planCost(level, level.optimizer.plan).operators;
     onRun(cost.total);
     const still = reducedMotion();
     // Both lanes on the same scale: the slower plan fills its lane.
     const scale = Math.max(cost.total, theirs, 1);
+    const stoppedAt = (operators: readonly Operator[]): string =>
+      level.limit !== undefined && stops(operators) ? `Stopped at ${rows(level.limit)}` : '';
     const lanes = [
-      [you, cost.total, cost.total <= theirs ? 'P1' : 'P2'],
-      [optimizer, theirs, theirs <= cost.total ? 'P1' : 'P2'],
+      [you, cost.total, cost.total <= theirs ? 'P1' : 'P2', stoppedAt(cost.operators)],
+      [optimizer, theirs, theirs <= cost.total ? 'P1' : 'P2', stoppedAt(theirOperators)],
     ] as const;
     outcome.replaceChildren();
     race.hidden = false;
-    for (const [view] of lanes) view.show(0, scale, '');
+    for (const [view] of lanes) view.show(0, scale, '', '');
     if (!still) {
       for (const light of lights.children) {
         light.classList.add('on');
@@ -264,13 +312,13 @@ export function renderRun(
     }
     for (let frame = still ? FRAMES : 1; frame <= FRAMES; frame += 1) {
       const at = (scale * frame) / FRAMES;
-      for (const [view, points, place] of lanes) {
-        view.show(Math.min(points, at), scale, points <= at ? place : '');
+      for (const [view, points, place, stopped] of lanes) {
+        view.show(Math.min(points, at), scale, points <= at ? place : '', stopped);
       }
       if (!still) await wait(RACE_MS / FRAMES);
     }
     if (cost.total < theirs && !still) sweep.classList.add('go');
-    outcome.replaceChildren(...result(level, cost.total, cost.operators));
+    outcome.replaceChildren(...result(level, cost.total, cost.operators, theirOperators));
     running = false;
     button.textContent = 'Race again';
     update();

@@ -145,7 +145,32 @@ function lock(item: Lock): (Node | string)[] {
   }
 }
 
-/** The level's story, query, tables, joins and locks. */
+/** What the query's LIMIT means for a plan, in plain words (ADR 0006). */
+function limit(rows: number, orderBy: Level['orderBy']): HTMLElement[] {
+  const count = formatCount(rows);
+  return [
+    el(
+      'p',
+      {},
+      ...(orderBy === null
+        ? [
+            `The query returns any ${count} ${rows === 1 ? 'row' : 'rows'}. A plan stops as soon as it has ${count}.`,
+          ]
+        : [
+            `The query returns ${rows === 1 ? 'the first row' : `the first ${count} rows`} in order of `,
+            code(`${orderBy.table}.${orderBy.column}`),
+            `. A plan whose rows come out in that order stops as soon as it has ${count}.`,
+          ]),
+    ),
+    el(
+      'p',
+      {},
+      'A sort, the hashed side of a hash join and the inner side of a nested loop still read all of their input first.',
+    ),
+  ];
+}
+
+/** The level's story, query, tables, joins, limit and locks. */
 export function renderLevel(level: Level): HTMLElement {
   const ref = ({ table: name, column }: { table: string; column: string }): string =>
     `${name}.${column}`;
@@ -172,6 +197,7 @@ export function renderLevel(level: Level): HTMLElement {
             el('p', {}, 'The result is sorted by ', code(ref(level.orderBy)), ', ascending.'),
           ),
         ]),
+    ...(level.limit === undefined ? [] : [fold('Limit', ...limit(level.limit, level.orderBy))]),
     ...(level.locks.length === 0
       ? []
       : [section('Fixed for this level', list(level.locks.map(lock)))]),

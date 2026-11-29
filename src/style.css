@@ -526,6 +526,12 @@ details.part > summary h3 {
   font-size: 1.25rem;
 }
 
+/* Under a LIMIT, whether the plan can stop early: on the review and in the result. */
+.stops b {
+  font: italic 800 1.125rem/1 var(--cond);
+  text-transform: uppercase;
+}
+
 .operators {
   padding-left: 1.5rem;
 }
@@ -597,6 +603,13 @@ details.part > summary h3 {
   outline: none;
   box-shadow: inset 0 0 0 3px var(--flag);
   filter: brightness(1.1);
+}
+
+/* A long step wraps, and its points stay on its own row. */
+.operators li::after {
+  content: '';
+  display: block;
+  clear: both;
 }
 
 .operators li span:last-child {
@@ -700,6 +713,25 @@ details.part > summary h3 {
     var(--colour) 0 0.875rem,
     color-mix(in srgb, var(--colour) 70%, #000) 0.875rem 1.125rem
   );
+}
+
+/* Under a LIMIT: a plan that stopped early has a white line where its strip
+   ends, and says where it stopped under it. */
+.stop {
+  grid-column: 1 / -1;
+  margin-top: 0.5rem;
+  font: 600 0.9375rem/1.25 var(--cond);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+}
+
+.stop:empty {
+  display: none;
+}
+
+.lane.stopped .strip span {
+  box-shadow: inset -0.25rem 0 0 var(--white);
 }
 
 /* A win: a chequered flag sweeps across the screen once. */
