@@ -111,25 +111,34 @@ class EqualColumns {
 }
 
 /**
+ * Every join predicate between `tables` and the table `next`, in the level's
+ * order, each as [column of `tables`, column of `next`]. The join tree joins
+ * `next` to one of `tables`, on one column or two (docs/level-format.md,
+ * rule 3), so this has none, one or two.
+ */
+export function joinPredicates(
+  level: Pick<Level, 'joins'>,
+  tables: readonly string[],
+  next: string,
+): (readonly [ColumnRef, ColumnRef])[] {
+  return level.joins.flatMap(({ left, right }): (readonly [ColumnRef, ColumnRef])[] => {
+    if (tables.includes(left.table) && right.table === next) return [[left, right]];
+    if (tables.includes(right.table) && left.table === next) return [[right, left]];
+    return [];
+  });
+}
+
+/**
  * The first join predicate between `tables` and the table `next`, as
- * [column of `tables`, column of `next`], or undefined if there is none.
+ * [column of `tables`, column of `next`], or undefined if there is none. A
+ * merge join is in order of this one.
  */
 export function joinPredicate(
   level: Pick<Level, 'joins'>,
   tables: readonly string[],
   next: string,
 ): readonly [ColumnRef, ColumnRef] | undefined {
-  const predicate = level.joins.find(
-    ({ left, right }) =>
-      (tables.includes(left.table) && right.table === next) ||
-      (tables.includes(right.table) && left.table === next),
-  );
-  if (predicate === undefined) {
-    return undefined;
-  }
-  return predicate.right.table === next
-    ? [predicate.left, predicate.right]
-    : [predicate.right, predicate.left];
+  return joinPredicates(level, tables, next)[0];
 }
 
 /**
@@ -280,19 +289,32 @@ class PlanCoster {
       if (tables.includes(table)) {
         throw new Error(`The plan joins ${table} twice`);
       }
-      const [left, right] = this.predicate(tables, table);
+      const predicates = this.predicates(tables, table);
+      const [left, right] = at(predicates, 0, 'join predicate');
       const outer = [...tables];
       tables.push(table);
       const common = { table, left, right, outer, joined: [...tables] };
 
       if (step.join === 'indexNestedLoop') {
+        // The lookup uses the predicate on the index's column; any other
+        // predicate of the join is checked on the rows it fetches, at no cost.
         const index = this.index(this.table(table), step.index);
-        if (index.column !== right.column) {
+        const used = predicates.find(([, column]) => column.column === index.column);
+        if (used === undefined) {
+          const columns = predicates.map(([, column]) => key(column)).join(' or ');
           throw new Error(
-            `The index ${index.name} is on ${table}.${index.column}, not on the join column ${key(right)}`,
+            `The index ${index.name} is on ${table}.${index.column}, not on the join column ${columns}`,
           );
         }
-        steps.push({ ...common, lookup: true, step, sortLeft: false, sortRight: false });
+        steps.push({
+          ...common,
+          left: used[0],
+          right: used[1],
+          lookup: true,
+          step,
+          sortLeft: false,
+          sortRight: false,
+        });
       } else {
         const scan = this.scan(step.scan);
         const merge = step.join === 'merge';
@@ -305,7 +327,9 @@ class PlanCoster {
         }
         steps.push({ ...common, lookup: false, step, scan, sortLeft, sortRight });
       }
-      this.equal.merge(key(left), key(right));
+      for (const [outerColumn, column] of predicates) {
+        this.equal.merge(key(outerColumn), key(column));
+      }
     }
 
     const orderBy = this.level.orderBy;
@@ -489,12 +513,12 @@ class PlanCoster {
     return find(table.indexes, (index) => index.name === name, `index ${name} on ${table.name}`);
   }
 
-  private predicate(tables: readonly string[], next: string): readonly [ColumnRef, ColumnRef] {
-    const predicate = joinPredicate(this.level, tables, next);
-    if (predicate === undefined) {
+  private predicates(tables: readonly string[], next: string): (readonly [ColumnRef, ColumnRef])[] {
+    const predicates = joinPredicates(this.level, tables, next);
+    if (predicates.length === 0) {
       throw new Error(`The level has no join predicate between ${tables.join(', ')} and ${next}`);
     }
-    return predicate;
+    return predicates;
   }
 
   private joinRows(tables: readonly string[]): number {

@@ -12,17 +12,26 @@ const ref = ({ table, column }: ColumnRef): string => `${table}.${column}`;
 
 /**
  * FROM the first table, then JOIN each table that a join predicate links to
- * the tables before it. The joins form a tree, so this reaches every table.
+ * the tables before it, ON every predicate between the two. The joins form a
+ * tree, so this reaches every table.
  */
 function from({ tables, level }: Spec): string[] {
   const joined = [at(tables, 0).name];
   const lines = [`FROM ${at(joined, 0)}`];
+  /** The predicates between `table` and `other`, each written with `other` first. */
+  const on = (table: string, other: string): string[] =>
+    level.joins.flatMap(({ left, right }) => {
+      const [mine, theirs] = left.table === table ? [left, right] : [right, left];
+      return mine.table === table && theirs.table === other
+        ? [`${ref(theirs)} = ${ref(mine)}`]
+        : [];
+    });
   for (const table of joined) {
     for (const { left, right } of level.joins) {
-      const [mine, other] = left.table === table ? [left, right] : [right, left];
-      if (mine.table === table && !joined.includes(other.table)) {
+      const other = left.table === table ? right : right.table === table ? left : null;
+      if (other !== null && !joined.includes(other.table)) {
         joined.push(other.table);
-        lines.push(`JOIN ${other.table} ON ${ref(other)} = ${ref(mine)}`);
+        lines.push(`JOIN ${other.table} ON ${on(table, other.table).join(' AND ')}`);
       }
     }
   }

@@ -181,11 +181,28 @@ function levelProblems({ tables, level }: Spec): string[] {
       }
     }
   }
+  // Each joined pair of tables has one join, or two on different columns.
+  const pairs = new Map<string, Set<string>>();
+  for (const { left, right } of level.joins) {
+    const pair = [left.table, right.table].sort().join(', ');
+    const on = [left, right]
+      .map((ref) => `${ref.table}.${ref.column}`)
+      .sort()
+      .join(' = ');
+    pairs.set(pair, new Set([...(pairs.get(pair) ?? []), on]));
+  }
   const all = connectedSets({ tables, joins: level.joins }).some(
     (set) => set.length === tables.length,
   );
-  if (!all || level.joins.length !== tables.length - 1) {
-    found.push('The joins must connect every table as a tree, with one join fewer than tables');
+  const pairJoins = [...pairs.values()].reduce((sum, ons) => sum + ons.size, 0);
+  const tooMany = [...pairs.values()].some((ons) => ons.size > 2);
+  if (!all || pairs.size !== tables.length - 1 || pairJoins !== level.joins.length || tooMany) {
+    found.push(
+      'The joins must connect every table as a tree, with one joined pair of tables fewer than tables, each pair joined on one column or two different ones',
+    );
+  }
+  if (level.limit !== undefined && [...pairs.values()].some((ons) => ons.size === 2)) {
+    found.push('A level with a LIMIT joins each pair of tables on one column');
   }
   return found;
 }

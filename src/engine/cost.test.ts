@@ -10,6 +10,8 @@ const fixture = (name: string): Level =>
 const example = fixture('example-level');
 /** Four tables: sales joins customers, products and stores. */
 const star = fixture('star-level');
+/** shops joins orders on two columns, country and city. */
+const twoColumns = fixture('two-column-level');
 
 /** items[index], failing the test if it is missing. */
 function at<T>(items: readonly T[], index: number): T {
@@ -300,6 +302,50 @@ describe('planCost: four tables', () => {
       ),
     );
     expect(cost.operators.at(-2)).toMatchObject({ kind: 'join', rows: 450, cost: 4 * (500 + 500) });
+  });
+});
+
+describe('planCost: a join on two columns', () => {
+  /** The ORDER BY sorts of a plan of `level`. */
+  const orderBySorts = (level: Level, scored: Plan): Operator[] =>
+    planCost(level, scored).operators.filter(
+      (operator) => operator.kind === 'sort' && operator.reason === 'orderBy',
+    );
+
+  it('looks up through an index on one column and checks the other at no cost: 13,040', () => {
+    // orders_city_idx is on the second column. It fetches the orders of every
+    // city of each shop's name, 2,500, and the country drops the other Paris.
+    const cost = planCost(twoColumns, plan(seq('shops'), inl('orders', 'orders_city_idx')));
+    expect(cost.operators.map(({ kind, rows, cost }) => [kind, rows, cost])).toEqual([
+      ['seqScan', 10, 1_000],
+      ['join', 2_000, 4 * (10 + 2_500)],
+      ['joinOutput', 2_000, 2_000],
+    ]);
+    expect(cost.total).toBe(13_040);
+    expect(planCost(twoColumns, twoColumns.optimizer.plan).total).toBe(
+      100_000 + 1_000 + (100_000 + 10) + 2_000,
+    );
+  });
+
+  it('puts a merge join in order of the first column pair only', () => {
+    const merged = plan(seq('shops'), merge(seq('orders')));
+    const byCountry = { ...twoColumns, orderBy: { table: 'orders', column: 'country' } };
+    const byCity = { ...twoColumns, orderBy: { table: 'orders', column: 'city' } };
+    expect(orderBySorts(byCountry, merged)).toEqual([]);
+    expect(orderBySorts(byCity, merged)).toHaveLength(1);
+  });
+
+  it('counts order on either column pair as order on the other side', () => {
+    // shops stored by city, then each one's orders: in orders.city order too,
+    // through the second predicate.
+    const byCity: Level = {
+      ...twoColumns,
+      tables: twoColumns.tables.map((table) =>
+        table.name === 'shops' ? { ...table, storedOrder: 'city' } : table,
+      ),
+      orderBy: { table: 'orders', column: 'city' },
+    };
+    expect(orderBySorts(byCity, plan(seq('shops'), inl('orders', 'orders_city_idx')))).toEqual([]);
   });
 });
 

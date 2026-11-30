@@ -100,7 +100,7 @@ Weights need not add up to 100. A `weighted` column of 1,000 rows with weights
 | `story`       | array of strings         | Paragraphs shown before the puzzle                                                                          |
 | `select`      | array of column refs     | The columns the query returns                                                                               |
 | `filters`     | array of filters         | Predicates on one column each; a row must pass all of them                                                  |
-| `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, as in level files                                     |
+| `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, one or two per pair, as in level files                |
 | `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending                                                                    |
 | `limit`       | integer, optional        | The query's `LIMIT`; the level file is then format 2 ([ADR 0006](adr/0006-score-limit-where-plans-stop.md)) |
 | `locks`       | array of locks           | As in [level files](level-format.md#locks)                                                                  |
@@ -144,7 +144,8 @@ ORDER BY orders.created_at
 ```
 
 `FROM` names the first table, and each `JOIN` adds a table that a join
-predicate links to the ones before it. Names are not quoted, so they read as
+predicate links to the ones before it, `ON` every predicate between the two,
+joined by `AND`. Names are not quoted, so they read as
 written: a name that is a reserved word in SQL, such as `order`, fails when
 PostgreSQL plans the query.
 
@@ -163,8 +164,9 @@ Loading a spec checks the schema, then:
   for an index scan, an index on it, and each filter value suits its column's
   type (a date is a real date), and its `expression` too: `lower` needs a
   `text` column, and `times` an `integer` or `bigint` one;
-- `level.joins` connect every table as a tree, so 1 table has none, 2 have 1,
-  3 have 2 and 4 have 3.
+- `level.joins` connect every table as a tree of joined pairs, so 1 table has
+  none, 2 have 1, 3 have 2 and 4 have 3. Each pair is joined on one column,
+  or on two different ones, but only one with a `limit`.
 
 ## Output
 

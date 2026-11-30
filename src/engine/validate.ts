@@ -2,7 +2,7 @@
  * Level validation: the rules in docs/level-format.md that the JSON Schema
  * cannot express. The level must already match the schema.
  */
-import { joinPredicate, planCost } from './cost.ts';
+import { joinPredicates, planCost } from './cost.ts';
 import type { ColumnRef, ExplainNode, Level, Plan, Scan, Stop, Table } from './level.ts';
 import { allowedByLocks, bestPlan, joinOrder } from './plans.ts';
 import { neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
@@ -149,16 +149,39 @@ class Validator {
     return undefined;
   }
 
-  /** Rule 3: the predicates form a tree over the tables. */
+  /**
+   * Rule 3: the predicates form a tree over the tables, where each joined
+   * pair of tables has one predicate, or two on different columns.
+   */
   tree(): void {
     const { tables, joins } = this.level;
     for (const { left, right } of joins.filter(({ left, right }) => left.table === right.table)) {
       this.add(3, `The join predicate ${key(left)} = ${key(right)} joins a table to itself`);
     }
-    if (joins.length !== tables.length - 1) {
+    const predicate = ({ left, right }: Level['joins'][number]): string =>
+      [key(left), key(right)].sort().join(' = ');
+    for (const repeat of repeated(joins.map(predicate))) {
+      this.add(3, `The join predicate ${repeat} is listed more than once`);
+    }
+    const pairs = new Map<string, number>();
+    for (const { left, right } of joins) {
+      const pair = setKey([left.table, right.table]);
+      pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+    }
+    for (const [pair, count] of pairs) {
+      if (count > 2) {
+        this.add(3, `${pair} are joined by ${String(count)} predicates; a join has one or two`);
+      } else if (count === 2 && this.level.limit !== undefined) {
+        this.add(
+          3,
+          `${pair} are joined on two columns, but a level with a LIMIT joins each pair of tables on one`,
+        );
+      }
+    }
+    if (pairs.size !== tables.length - 1) {
       this.add(
         3,
-        `The level has ${String(tables.length)} tables and ${String(joins.length)} join predicates; a tree has one fewer predicate than tables`,
+        `The level has ${String(tables.length)} tables and ${String(pairs.size)} joined pairs of tables; a tree has one fewer pair than tables`,
       );
     }
     if (
@@ -177,11 +200,11 @@ class Validator {
     const sets = connectedSets(this.level);
     const lookups = sets.flatMap((outer) =>
       tables.flatMap((table) => {
-        const predicate = outer.includes(table.name)
-          ? undefined
-          : joinPredicate(this.level, outer, table.name);
+        const columns = outer.includes(table.name)
+          ? []
+          : joinPredicates(this.level, outer, table.name).map(([, column]) => column.column);
         return table.indexes
-          .filter((index) => index.column === predicate?.[1].column)
+          .filter((index) => columns.includes(index.column))
           .map((index) => `${index.name} after ${setKey(outer)}`);
       }),
     );
@@ -372,8 +395,8 @@ class Validator {
         fail(`joins ${table} twice`);
         continue;
       }
-      const predicate = joinPredicate(this.level, joined, table);
-      if (predicate === undefined) {
+      const columns = joinPredicates(this.level, joined, table).map(([, column]) => column);
+      if (columns.length === 0) {
         fail(`joins ${table} without a join predicate to ${joined.join(', ')}`);
       }
       if (step.join !== 'indexNestedLoop') {
@@ -382,9 +405,9 @@ class Validator {
         const index = this.table(table)?.indexes.find(({ name }) => name === step.index);
         if (index === undefined) {
           fail(`looks up ${table} through ${step.index}, which is not an index on ${table}`);
-        } else if (predicate !== undefined && index.column !== predicate[1].column) {
+        } else if (columns.length > 0 && !columns.some(({ column }) => column === index.column)) {
           fail(
-            `looks up ${table} through ${index.name}, which is on ${table}.${index.column}, not on the join column ${key(predicate[1])}`,
+            `looks up ${table} through ${index.name}, which is on ${table}.${index.column}, not on the join column ${columns.map(key).join(' or ')}`,
           );
         }
       }

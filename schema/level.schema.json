@@ -33,8 +33,9 @@
       "items": { "$ref": "#/$defs/table" }
     },
     "joins": {
+      "description": "A tree over the tables: each joined pair of tables has one predicate, or two on different columns.",
       "type": "array",
-      "maxItems": 3,
+      "maxItems": 6,
       "items": { "$ref": "#/$defs/join" }
     },
     "orderBy": {

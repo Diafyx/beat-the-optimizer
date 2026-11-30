@@ -236,6 +236,35 @@ describe('measure', () => {
     expect(rule4(query, record(query).cardinalities)).toEqual([]);
   });
 
+  it('counts a join on two columns with both, and a lookup with its index column only', () => {
+    const twoColumns: Query = {
+      tables: [
+        {
+          name: 'shops',
+          filters: [{ column: 'opened_on', op: '>=', value: '2026-01-01' }],
+          indexes: [{ name: 'shops_city_idx', column: 'city' }],
+        },
+        { name: 'orders', filters: [], indexes: [{ name: 'orders_city_idx', column: 'city' }] },
+      ],
+      joins: ['country', 'city'].map((column) => ({
+        left: { table: 'shops', column },
+        right: { table: 'orders', column },
+      })),
+    };
+    const { sql, cardinalities } = record(twoColumns);
+    expect(sql.slice(3)).toEqual([
+      `SELECT count(*) FROM "shops", "orders" WHERE "shops"."country" = "orders"."country" AND "shops"."city" = "orders"."city" AND "shops"."opened_on" >= '2026-01-01'`,
+      `SELECT count(*) FROM "shops", "orders" WHERE "shops"."city" = "orders"."city" AND "shops"."opened_on" >= '2026-01-01'`,
+      'SELECT count(*) FROM "orders", "shops" WHERE "orders"."city" = "shops"."city"',
+    ]);
+    expect(lines(cardinalities).slice(-3)).toEqual([
+      'shops, orders: 4',
+      'orders_city_idx after shops: 5',
+      'shops_city_idx after orders: 6',
+    ]);
+    expect(rule4(twoColumns, cardinalities)).toEqual([]);
+  });
+
   it('counts four tables: every connected set, and every lookup after one, once', () => {
     const { sql, cardinalities } = record(four);
     // sales with any of the 7 non-empty sets of the others; a lookup into

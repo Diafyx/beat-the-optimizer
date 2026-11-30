@@ -11,6 +11,8 @@ const fixture = (name: string): Level =>
 const example = fixture('example-level');
 /** Four tables: sales joins customers, products and stores. */
 const star = fixture('star-level');
+/** shops joins orders on two columns, country and city. */
+const twoColumns = fixture('two-column-level');
 
 const seq = (table: string): Scan => ({ table, access: 'seq' });
 const byIndex = (table: string, index: string): Scan => ({ table, access: 'index', index });
@@ -84,6 +86,17 @@ describe('enumeratePlans', () => {
     for (const order of orders) {
       expect(order.split(' ').indexOf('sales')).toBeLessThanOrEqual(1);
     }
+  });
+
+  it('offers an index nested loop through an index on the second join column', () => {
+    // Each table has 3 scans; joining the other takes 3 methods × 3 scans, or
+    // a lookup through its city index, on the second column pair.
+    const plans = enumeratePlans(twoColumns);
+    expect(plans).toHaveLength(2 * 3 * (3 * 3 + 1));
+    const lookups = plans.flatMap((p) =>
+      p.steps.flatMap((step) => (step.join === 'indexNestedLoop' ? [step.index] : [])),
+    );
+    expect(new Set(lookups)).toEqual(new Set(['orders_city_idx', 'shops_city_idx']));
   });
 
   it('gives a single-table level its scans', () => {

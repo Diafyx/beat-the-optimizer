@@ -52,7 +52,7 @@ reads it.
 | `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                   |
 | `sql`           | string                     | The query, as shown to the player                                  |
 | `tables`        | array of 1 to 4 tables     | The tables the query reads, in the order the app lists them        |
-| `joins`         | array of join predicates   | Equality predicates between tables; empty for one table            |
+| `joins`         | array of join predicates   | Equality predicates between tables; one or two per pair (rule 3)   |
 | `orderBy`       | column reference or `null` | The query's `ORDER BY` column, ascending                           |
 | `limit`         | integer, 1 or more         | Format 2 only: the query's `LIMIT`                                 |
 | `locks`         | array of locks             | Choices the level makes for the player                             |
@@ -142,7 +142,7 @@ Sets of tables are listed in any order and mean the same set.
 - `rows`: the tables with their join predicates and filters;
 - `fetched`: the `outer` tables with their join predicates and filters, joined
   to the inner table by the predicate the index is on, without the inner
-  table's filters.
+  table's filters or the join's other predicate, if it has two.
 
 ### Queries with LIMIT
 
@@ -249,12 +249,18 @@ in `levels/` (or on the files given, as in
    names are unique across the level.
 2. Every table, column and index reference resolves, and every index's column
    exists.
-3. The join predicates form a tree that connects every table: one table needs
-   none, two need one, three need two and four need three. So each step joins
-   exactly one predicate, and there are no cross products.
+3. The join predicates form a tree that connects every table, where each
+   joined pair of tables has one predicate, or two on different columns, such
+   as `orders.country = shops.country` and `orders.city = shops.city`. One
+   table has no joined pair, two have one, three have two and four have three.
+   So each step joins one table, and there are no cross products. A level
+   with a `LIMIT` joins each pair on one column: a stop's counts follow one
+   join column.
+   [`tests/fixtures/two-column-level.json`](../tests/fixtures/two-column-level.json)
+   is a hand-written example of a join on two columns.
 4. `cardinalities` is complete: a `scans` entry for every table, with every
    index; a `joins` entry for every connected set of two or more tables; a
-   `lookups` entry for every connected set of tables and every index on the
+   `lookups` entry for every connected set of tables and every index on a
    joining column of a table that the set can be joined to. With a `LIMIT`,
    `stops` has exactly the stops that `neededStops` lists, each with a step
    for every join after its start, a row count for its start and each step, a
@@ -262,8 +268,8 @@ in `levels/` (or on the files given, as in
    counts exactly where a plan reads them. `merge.scanned` is a number exactly
    when the table is stored in order of the join column.
 5. Every plan in the file is valid: each table once, each step joined by a
-   predicate to an earlier table, and an index nested loop's index on that
-   predicate's column of the new table.
+   predicate to an earlier table, and an index nested loop's index on the new
+   table's column of one of those predicates.
 6. `costs.best` and `costs.optimizer` equal the engine's recomputation, and
    `bestPlan` costs `best`.
 7. `best ≤ optimizer`, and PostgreSQL's plan is allowed by the locks, so the

@@ -1,0 +1,139 @@
+{
+  "format": 1,
+  "id": "example-two-columns",
+  "title": "Orders from new shops",
+  "story": [
+    "A hand-written example of the level format with a join on two columns. It is not one of the game's levels.",
+    "The shop wants the orders of the shops that opened this year. A city name alone is not unique: there is a Paris in France and one in Texas."
+  ],
+  "sql": "SELECT s.shop_id, o.order_id FROM shops s JOIN orders o ON o.country = s.country AND o.city = s.city WHERE s.opened_on >= '2026-01-01'",
+  "tables": [
+    {
+      "name": "shops",
+      "rows": 1000,
+      "filter": "opened_on >= '2026-01-01'",
+      "storedOrder": "shop_id",
+      "columns": [
+        { "name": "shop_id", "type": "integer", "stats": null },
+        { "name": "country", "type": "text", "stats": null },
+        { "name": "city", "type": "text", "stats": null },
+        { "name": "opened_on", "type": "date", "stats": null }
+      ],
+      "indexes": [
+        { "name": "shops_pkey", "column": "shop_id" },
+        { "name": "shops_city_idx", "column": "city" }
+      ]
+    },
+    {
+      "name": "orders",
+      "rows": 100000,
+      "filter": null,
+      "storedOrder": "order_id",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "country", "type": "text", "stats": null },
+        { "name": "city", "type": "text", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_city_idx", "column": "city" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "shops", "column": "country" },
+      "right": { "table": "orders", "column": "country" }
+    },
+    {
+      "left": { "table": "shops", "column": "city" },
+      "right": { "table": "orders", "column": "city" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "shops",
+        "filtered": 10,
+        "indexes": [
+          { "index": "shops_pkey", "matched": 1000 },
+          { "index": "shops_city_idx", "matched": 1000 }
+        ]
+      },
+      {
+        "table": "orders",
+        "filtered": 100000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 100000 },
+          { "index": "orders_city_idx", "matched": 100000 }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["shops", "orders"], "rows": 2000 }],
+    "lookups": [
+      { "outer": ["shops"], "index": "orders_city_idx", "fetched": 2500 },
+      { "outer": ["orders"], "index": "shops_city_idx", "fetched": 120000 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {
+      "autovacuum": "off",
+      "default_statistics_target": "10000",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "seq" },
+      "steps": [{ "join": "hash", "scan": { "table": "shops", "access": "seq" } }]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 4,
+      "estimatedCost": 1910.5,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "orders",
+          "index": null,
+          "estimatedRows": 100000,
+          "estimatedCost": 1540,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 10,
+          "estimatedCost": 21.5,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "shops",
+              "index": null,
+              "estimatedRows": 10,
+              "estimatedCost": 21.5,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 13040,
+    "optimizer": 203010,
+    "bestPlan": {
+      "first": { "table": "shops", "access": "seq" },
+      "steps": [{ "join": "indexNestedLoop", "table": "orders", "index": "orders_city_idx" }]
+    }
+  },
+  "explanation": [
+    "Look up each new shop's orders through orders_city_idx. The index matches on the city alone, so it fetches the orders of every city of that name, 2,500, and the country condition then drops the ones from the other Paris at no cost: 1,000 + 4 × (10 + 2,500) + 2,000 = 13,040.",
+    "Reading all 100,000 orders and hashing the 10 shops costs 100,000 + 1,000 + (100,000 + 10) + 2,000 = 203,010."
+  ]
+}
