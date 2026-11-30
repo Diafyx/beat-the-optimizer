@@ -32,6 +32,25 @@ const allowed = (level: Level): string[] =>
     .filter((plan) => allowedByLocks(level, plan))
     .map((plan) => JSON.stringify(plan));
 
+/** a – b – c – d: four tables in a chain, with an index on two join columns. */
+const chain: Level = {
+  ...example,
+  tables: ['a', 'b', 'c', 'd'].map((name, i) => ({
+    name,
+    rows: 10,
+    filter: null,
+    storedOrder: null,
+    columns: ['id', 'up'].map((column) => ({ name: column, type: 'integer', stats: null })),
+    indexes: i % 2 === 1 ? [{ name: `${name}_up_idx`, column: 'up' }] : [],
+  })),
+  joins: ['b', 'c', 'd'].map((name, i) => ({
+    left: { table: ['a', 'b', 'c'][i] ?? '', column: 'id' },
+    right: { table: name, column: 'up' },
+  })),
+  orderBy: null,
+  locks: [],
+};
+
 const locked: [string, Lock[]][] = [
   ['a join method', [{ kind: 'joinMethod', method: 'hash' }]],
   ['an access path', [{ kind: 'access', scan: { table: 'books', access: 'seq' } }]],
@@ -47,6 +66,21 @@ describe('choices', () => {
       expect(new Set(built).size).toBe(built.length);
     },
   );
+
+  it('builds every plan of a four-table chain, each once', () => {
+    const built = buildable(chain);
+    expect(built.length).toBeGreaterThan(100);
+    expect(built.sort()).toEqual(allowed(chain).sort());
+    expect(new Set(built).size).toBe(built.length);
+  });
+
+  it('builds exactly the plans that a join order lock of four tables allows', () => {
+    const level: Level = { ...chain, locks: [{ kind: 'joinOrder', tables: ['b', 'a', 'c', 'd'] }] };
+    const built = buildable(level);
+    expect(built.length).toBeGreaterThan(0);
+    expect(built.length).toBeLessThan(enumeratePlans(level).length);
+    expect(built.sort()).toEqual(allowed(level).sort());
+  });
 
   it.each(locked)('builds exactly the plans that %s allows', (_, locks) => {
     const level = { ...example, locks };
