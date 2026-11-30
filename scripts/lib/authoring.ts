@@ -21,6 +21,12 @@ export const LIMIT_EXAMPLE: Target = {
   level: 'authoring/fixtures/limit-level.json',
 };
 
+/** The example with four tables, a star, so four-table plans and counts run on PostgreSQL. */
+export const STAR_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/star-spec.yaml',
+  level: 'authoring/fixtures/star-level.json',
+};
+
 /**
  * What `npm run author-level` writes: the examples, then `levels/<name>.json`
  * for each `levels/specs/<name>.yaml`. Throws if it was given arguments, or
@@ -41,7 +47,7 @@ export function authoringTargets(
   if (orphans.length > 0) {
     throw new Error(`These level files have no spec in levels/specs/: ${orphans.join(', ')}`);
   }
-  return [EXAMPLE, LIMIT_EXAMPLE, ...targets];
+  return [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, ...targets];
 }
 
 /** `attempt()`, retried after `wait()` until it returns or has thrown `times` times. */

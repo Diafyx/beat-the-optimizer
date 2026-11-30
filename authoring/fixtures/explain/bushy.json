@@ -1,0 +1,134 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 0.29,
+      "Total Cost": 4210.8,
+      "Plan Rows": 50,
+      "Plan Width": 16,
+      "Inner Unique": false,
+      "Hash Cond": "(l.order_id = o.order_id)",
+      "Plans": [
+        {
+          "Node Type": "Hash Join",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Join Type": "Inner",
+          "Startup Cost": 0.29,
+          "Total Cost": 2105.4,
+          "Plan Rows": 1000,
+          "Plan Width": 16,
+          "Inner Unique": false,
+          "Hash Cond": "(o.customer_id = c.customer_id)",
+          "Plans": [
+            {
+              "Node Type": "Seq Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Relation Name": "orders",
+              "Alias": "o",
+              "Startup Cost": 0.0,
+              "Total Cost": 1500.0,
+              "Plan Rows": 100000,
+              "Plan Width": 8
+            },
+            {
+              "Node Type": "Hash",
+              "Parent Relationship": "Inner",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Startup Cost": 180.0,
+              "Total Cost": 180.0,
+              "Plan Rows": 100,
+              "Plan Width": 8,
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "customers",
+                  "Alias": "c",
+                  "Startup Cost": 0.0,
+                  "Total Cost": 180.0,
+                  "Plan Rows": 100,
+                  "Plan Width": 8,
+                  "Filter": "(country = 'IS'::text)",
+                  "Parent Relationship": "Outer"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 1950.2,
+          "Total Cost": 1950.2,
+          "Plan Rows": 5000,
+          "Plan Width": 8,
+          "Plans": [
+            {
+              "Node Type": "Hash Join",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Join Type": "Inner",
+              "Startup Cost": 0.29,
+              "Total Cost": 1950.2,
+              "Plan Rows": 5000,
+              "Plan Width": 16,
+              "Inner Unique": false,
+              "Hash Cond": "(l.product_id = p.product_id)",
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "order_lines",
+                  "Alias": "l",
+                  "Startup Cost": 0.0,
+                  "Total Cost": 1200.0,
+                  "Plan Rows": 300000,
+                  "Plan Width": 8
+                },
+                {
+                  "Node Type": "Hash",
+                  "Parent Relationship": "Inner",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 20.0,
+                  "Total Cost": 20.0,
+                  "Plan Rows": 50,
+                  "Plan Width": 8,
+                  "Plans": [
+                    {
+                      "Node Type": "Seq Scan",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Relation Name": "products",
+                      "Alias": "p",
+                      "Startup Cost": 0.0,
+                      "Total Cost": 20.0,
+                      "Plan Rows": 50,
+                      "Plan Width": 8,
+                      "Filter": "(category = 'books'::text)",
+                      "Parent Relationship": "Outer"
+                    }
+                  ]
+                }
+              ],
+              "Parent Relationship": "Outer"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
