@@ -1,0 +1,272 @@
+{
+  "format": 1,
+  "id": "books-sold-in-reykjavik",
+  "title": "Books sold in Reykjavik",
+  "story": ["Every sale of a book to an Icelandic customer in a Reykjavik store."],
+  "sql": "SELECT sales.sale_id, products.title\nFROM customers\nJOIN sales ON sales.customer_id = customers.customer_id\nJOIN products ON products.product_id = sales.product_id\nJOIN stores ON stores.store_id = sales.store_id\nWHERE customers.country = 'IS'\n  AND products.category = 'books'\n  AND stores.city = 'Reykjavik'",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50,
+      "filter": "country = 'IS'",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              { "value": "NO", "frequency": 0.8 },
+              { "value": "IS", "frequency": 0.2 }
+            ],
+            "histogram": [],
+            "correlation": 0.53363746
+          }
+        }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "products",
+      "rows": 20,
+      "filter": "category = 'books'",
+      "storedOrder": "product_id",
+      "columns": [
+        { "name": "product_id", "type": "integer", "stats": null },
+        { "name": "category", "type": "text", "stats": null },
+        { "name": "title", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "products_pkey", "column": "product_id" }]
+    },
+    {
+      "name": "stores",
+      "rows": 5,
+      "filter": "city = 'Reykjavik'",
+      "storedOrder": "store_id",
+      "columns": [
+        { "name": "store_id", "type": "integer", "stats": null },
+        {
+          "name": "city",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [{ "value": "Oslo", "frequency": 0.8 }],
+            "histogram": [],
+            "correlation": 0.9
+          }
+        }
+      ],
+      "indexes": [{ "name": "stores_pkey", "column": "store_id" }]
+    },
+    {
+      "name": "sales",
+      "rows": 1000,
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        { "name": "sale_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "product_id", "type": "integer", "stats": null },
+        { "name": "store_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "sales_customer_id_idx", "column": "customer_id" },
+        { "name": "sales_product_id_idx", "column": "product_id" },
+        { "name": "sales_store_id_idx", "column": "store_id" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "sales", "column": "customer_id" }
+    },
+    {
+      "left": { "table": "products", "column": "product_id" },
+      "right": { "table": "sales", "column": "product_id" }
+    },
+    {
+      "left": { "table": "stores", "column": "store_id" },
+      "right": { "table": "sales", "column": "store_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 10,
+        "indexes": [{ "index": "customers_pkey", "matched": 50 }]
+      },
+      {
+        "table": "products",
+        "filtered": 5,
+        "indexes": [{ "index": "products_pkey", "matched": 20 }]
+      },
+      { "table": "stores", "filtered": 1, "indexes": [{ "index": "stores_pkey", "matched": 5 }] },
+      {
+        "table": "sales",
+        "filtered": 1000,
+        "indexes": [
+          { "index": "sales_customer_id_idx", "matched": 1000 },
+          { "index": "sales_product_id_idx", "matched": 1000 },
+          { "index": "sales_store_id_idx", "matched": 1000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["customers", "sales"], "rows": 217 },
+      { "tables": ["products", "sales"], "rows": 257 },
+      { "tables": ["customers", "products", "sales"], "rows": 48 },
+      { "tables": ["stores", "sales"], "rows": 210 },
+      { "tables": ["customers", "stores", "sales"], "rows": 47 },
+      { "tables": ["products", "stores", "sales"], "rows": 53 },
+      { "tables": ["customers", "products", "stores", "sales"], "rows": 12 }
+    ],
+    "lookups": [
+      { "outer": ["customers"], "index": "sales_customer_id_idx", "fetched": 217 },
+      { "outer": ["products"], "index": "sales_product_id_idx", "fetched": 257 },
+      { "outer": ["stores"], "index": "sales_store_id_idx", "fetched": 210 },
+      { "outer": ["sales"], "index": "customers_pkey", "fetched": 1000 },
+      { "outer": ["sales"], "index": "products_pkey", "fetched": 1000 },
+      { "outer": ["sales"], "index": "stores_pkey", "fetched": 1000 },
+      { "outer": ["customers", "sales"], "index": "products_pkey", "fetched": 217 },
+      { "outer": ["customers", "sales"], "index": "stores_pkey", "fetched": 217 },
+      { "outer": ["products", "sales"], "index": "customers_pkey", "fetched": 257 },
+      { "outer": ["products", "sales"], "index": "stores_pkey", "fetched": 257 },
+      { "outer": ["customers", "products", "sales"], "index": "stores_pkey", "fetched": 48 },
+      { "outer": ["stores", "sales"], "index": "customers_pkey", "fetched": 210 },
+      { "outer": ["stores", "sales"], "index": "products_pkey", "fetched": 210 },
+      { "outer": ["customers", "stores", "sales"], "index": "products_pkey", "fetched": 47 },
+      { "outer": ["products", "stores", "sales"], "index": "customers_pkey", "fetched": 53 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "stores", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "sales", "index": "sales_store_id_idx" },
+        { "join": "hash", "scan": { "table": "customers", "access": "seq" } },
+        { "join": "hash", "scan": { "table": "products", "access": "seq" } }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 21.02,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 40,
+          "estimatedCost": 19.58,
+          "children": [
+            {
+              "nodeType": "Nested Loop",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 200,
+              "estimatedCost": 17.26,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "stores",
+                  "index": null,
+                  "estimatedRows": 1,
+                  "estimatedCost": 1.06,
+                  "children": []
+                },
+                {
+                  "nodeType": "Bitmap Heap Scan",
+                  "relation": "sales",
+                  "index": null,
+                  "estimatedRows": 200,
+                  "estimatedCost": 14.2,
+                  "children": [
+                    {
+                      "nodeType": "Bitmap Index Scan",
+                      "relation": null,
+                      "index": "sales_store_id_idx",
+                      "estimatedRows": 200,
+                      "estimatedCost": 5.65,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 10,
+              "estimatedCost": 1.62,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 10,
+                  "estimatedCost": 1.62,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 5,
+          "estimatedCost": 1.25,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "products",
+              "index": null,
+              "estimatedRows": 5,
+              "estimatedCost": 1.25,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 1460,
+    "optimizer": 1460,
+    "bestPlan": {
+      "first": { "table": "stores", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "sales", "index": "sales_store_id_idx" },
+        { "join": "hash", "scan": { "table": "customers", "access": "seq" } },
+        { "join": "hash", "scan": { "table": "products", "access": "seq" } }
+      ]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}

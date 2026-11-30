@@ -32,6 +32,21 @@ describe('parseSpec', () => {
     expect(spec.level.id).toBe('reykjavik-orders');
   });
 
+  it('reads the four-table example spec, and rejects a fifth table', () => {
+    const starText = readFileSync(new URL('fixtures/star-spec.yaml', import.meta.url), 'utf8');
+    const star = parseSpec(starText);
+    expect(star.tables.map(({ name }) => name)).toEqual([
+      'customers',
+      'products',
+      'stores',
+      'sales',
+    ]);
+    expect(star.level.joins).toHaveLength(3);
+    const five = parse(starText) as { tables: { name: string }[] };
+    five.tables.push({ ...structuredClone(five.tables[0]), name: 'regions' });
+    expect(() => parseSpec(stringify(five))).toThrow('spec/tables must NOT have more than 4 items');
+  });
+
   it('accepts a level without ORDER BY and with a join method lock', () => {
     const text = variant(['level', 'orderBy'], null);
     const spec = parseSpec(variant(['level', 'locks'], [{ kind: 'joinMethod', method: 'hash' }]));

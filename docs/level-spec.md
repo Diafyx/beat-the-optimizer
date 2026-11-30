@@ -32,7 +32,7 @@ every level's data.
 | Field          | Type                   | Meaning                                                     |
 | -------------- | ---------------------- | ----------------------------------------------------------- |
 | `seed`         | integer, 0 to 2^32 − 1 | Seeds every random stream                                   |
-| `tables`       | 1 to 3 tables          | Generated in this order                                     |
+| `tables`       | 1 to 4 tables          | Generated in this order                                     |
 | `afterAnalyze` | array of SQL strings   | Statements run after `ANALYZE`, such as a stale-stats batch |
 | `level`        | object                 | The puzzle: see [Level](#level)                             |
 
@@ -163,8 +163,8 @@ Loading a spec checks the schema, then:
   for an index scan, an index on it, and each filter value suits its column's
   type (a date is a real date), and its `expression` too: `lower` needs a
   `text` column, and `times` an `integer` or `bigint` one;
-- `level.joins` connect every table as a tree, so 1 table has none, 2 have 1
-  and 3 have 2.
+- `level.joins` connect every table as a tree, so 1 table has none, 2 have 1,
+  3 have 2 and 4 have 3.
 
 ## Output
 
@@ -189,11 +189,11 @@ before anything is written.
 ## Authoring
 
 `npm run author-level` writes `levels/<name>.json` for each
-`levels/specs/<name>.yaml`, and the two example levels in `authoring/fixtures/`
+`levels/specs/<name>.yaml`, and the three example levels in `authoring/fixtures/`
 from their specs, so that changes to the pipeline run against PostgreSQL even
 without levels. `limit-spec.yaml` has a `LIMIT`; a unit test measures its
 stops on the generated rows too, and compares them with the ones PostgreSQL
-measured in `limit-level.json`. It fails if a level file in `levels/` has no spec. It needs
+measured in `limit-level.json`. `star-spec.yaml` has four tables. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
 
@@ -232,3 +232,24 @@ To get the files without a pull request, start the workflow by hand:
 A table inserted in order of a column is stored in that order, its
 `storedOrder`. An `afterAnalyze` statement that updates rows moves them, so a
 level should not rely on both.
+
+### When PostgreSQL chooses a bushy plan
+
+The game's plans are left-deep: each join adds one table to the tables joined
+so far ([cost model](cost-model.md#plan-space)). With four tables, PostgreSQL
+also considers bushy plans, which join two joins. In a chain such as
+`customers – orders – order_lines – products`, it can join
+`customers ⋈ orders` and `order_lines ⋈ products` on their own, then join the
+two results. Authoring then fails with the error
+`PostgreSQL chose a bushy plan: …`, which names the join whose two inputs are
+joins.
+
+The level cannot be authored as it is. Change the spec until PostgreSQL's
+cheapest plan is left-deep, for example:
+
+- join the tables as a star, where one table joins all the others, like
+  `star-spec.yaml`. Every join of two or more tables then holds that table,
+  so no plan can join two joins;
+- or make one end of the chain the clear place to start, with a selective
+  filter there and an index on the next table's join column. Growing one join
+  from there is then often the cheapest plan.

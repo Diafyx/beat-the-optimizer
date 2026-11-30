@@ -80,10 +80,23 @@ function inputs(node: PgNode, count: number): readonly PgNode[] {
 
 const single = (node: PgNode): PgNode => at(inputs(node, 1), 0);
 
-/** The outer and inner inputs of a join, as plans so far. */
+/** Where docs/level-spec.md says what to do about a plan the game cannot show. */
+const SEE = 'see "Authoring" in docs/level-spec.md';
+
+/**
+ * The outer and inner inputs of a join, as plans so far. Fails if both are
+ * joins: PostgreSQL searches bushy plans, and the game's are left-deep.
+ */
 function pair(node: PgNode, limited: boolean): [Part, Part] {
   const children = inputs(node, 2);
-  return [part(at(children, 0), limited), part(at(children, 1), limited)];
+  const outer = part(at(children, 0), limited);
+  const inner = part(at(children, 1), limited);
+  if (outer.steps.length > 0 && inner.steps.length > 0) {
+    throw new Error(
+      `PostgreSQL chose a bushy plan: both inputs of ${node.type} are joins, and the game's plans join one table at a time; ${SEE}`,
+    );
+  }
+  return [outer, inner];
 }
 
 function unsupported(node: PgNode): never {
@@ -165,11 +178,9 @@ function part(node: PgNode, limited: boolean): Part {
           `The inner input of ${node.type} is a join, but with a LIMIT the outer input must be the join, since it is the one that streams`,
         );
       }
-      // Without a LIMIT both are symmetric in the cost model, so the joined side is the left.
+      // Without a LIMIT both are symmetric in the cost model, so the joined
+      // side is the left. pair() has checked that one side is a single table.
       const [left, right] = inner.steps.length === 0 ? [outer, inner] : [inner, outer];
-      if (right.steps.length > 0) {
-        throw new Error(`Both inputs of ${node.type} are joins, so the plan is not left-deep`);
-      }
       return append(left, right, {
         join: node.type === 'Hash Join' ? 'hash' : 'merge',
         scan: right.first,
@@ -178,7 +189,9 @@ function part(node: PgNode, limited: boolean): Part {
     case 'Nested Loop': {
       const [outer, inner] = pair(node, limited);
       if (inner.steps.length > 0) {
-        throw new Error('The inner input of Nested Loop is a join, so the plan is not left-deep');
+        throw new Error(
+          `The inner input of Nested Loop is a join, so the plan is not left-deep; ${SEE}`,
+        );
       }
       const { first } = inner;
       return append(

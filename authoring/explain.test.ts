@@ -23,6 +23,9 @@ const index = (type: string, table: string, name: string, cond?: string) =>
     ...(cond === undefined ? {} : { 'Index Cond': cond }),
   });
 const output = (plan: unknown) => [{ Plan: plan }];
+/** A real-shaped EXPLAIN (FORMAT JSON) output from authoring/fixtures/explain/. */
+const fixture = (name: string): unknown =>
+  JSON.parse(readFileSync(new URL(`fixtures/explain/${name}.json`, import.meta.url), 'utf8'));
 const plan = (root: Node) => mapExplain(output(root)).plan;
 
 describe('mapExplain', () => {
@@ -38,6 +41,26 @@ describe('mapExplain', () => {
       explain: level.optimizer.explain,
       bitmaps: [],
     });
+  });
+
+  it("maps a left-deep plan of four tables to the four-table example's plan and summary", () => {
+    const star = JSON.parse(
+      readFileSync(new URL('../tests/fixtures/star-level.json', import.meta.url), 'utf8'),
+    ) as Level;
+    expect(mapExplain(fixture('four-tables'))).toEqual({
+      plan: star.optimizer.plan,
+      explain: star.optimizer.explain,
+      bitmaps: [],
+    });
+  });
+
+  it('fails on a bushy plan of four tables, which joins two joins, naming it', () => {
+    // (orders ⋈ customers) ⋈ (order_lines ⋈ products)
+    expect(() => mapExplain(fixture('bushy'))).toThrow(
+      new Error(
+        'PostgreSQL chose a bushy plan: both inputs of Hash Join are joins, and the game\'s plans join one table at a time; see "Authoring" in docs/level-spec.md',
+      ),
+    );
   });
 
   it('maps three tables joined by hash, with the joined side first, and drops sorts', () => {
@@ -177,7 +200,7 @@ describe('mapExplain', () => {
     [
       'a nested loop over a join',
       node('Nested Loop', {}, seq('a'), node('Hash Join', {}, seq('b'), seq('c'))),
-      'The inner input of Nested Loop is a join, so the plan is not left-deep',
+      'The inner input of Nested Loop is a join, so the plan is not left-deep; see "Authoring" in docs/level-spec.md',
     ],
     [
       'a bushy join',
@@ -187,7 +210,17 @@ describe('mapExplain', () => {
         node('Hash Join', {}, seq('a'), seq('b')),
         node('Merge Join', {}, seq('c'), seq('d')),
       ),
-      'Both inputs of Hash Join are joins, so the plan is not left-deep',
+      'PostgreSQL chose a bushy plan: both inputs of Hash Join are joins, and the game\'s plans join one table at a time; see "Authoring" in docs/level-spec.md',
+    ],
+    [
+      'a bushy nested loop',
+      node(
+        'Nested Loop',
+        {},
+        node('Hash Join', {}, seq('a'), seq('b')),
+        node('Nested Loop', {}, seq('c'), seq('d')),
+      ),
+      'PostgreSQL chose a bushy plan: both inputs of Nested Loop are joins, and the game\'s plans join one table at a time; see "Authoring" in docs/level-spec.md',
     ],
     [
       'a join with one input',
@@ -316,6 +349,20 @@ describe('mapExplain with a LIMIT (ADR 0006, rule 9)', () => {
       ),
       true,
       'The inner input of Hash Join is a join, but with a LIMIT the outer input must be the join, since it is the one that streams',
+    ],
+    [
+      'a bushy plan',
+      node(
+        'Limit',
+        {},
+        join(
+          'Hash Join',
+          join('Hash Join', seq('a'), node('Hash', {}, seq('b'))),
+          node('Hash', {}, join('Hash Join', seq('c'), node('Hash', {}, seq('d')))),
+        ),
+      ),
+      true,
+      'PostgreSQL chose a bushy plan: both inputs of Hash Join are joins, and the game\'s plans join one table at a time; see "Authoring" in docs/level-spec.md',
     ],
   ])('fails on %s', (_, root, withLimit, message) => {
     expect(() => mapExplain(output(root), withLimit)).toThrow(new Error(message));

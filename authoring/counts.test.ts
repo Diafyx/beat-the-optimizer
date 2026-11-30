@@ -96,6 +96,40 @@ const three: Query = {
   ],
 };
 
+/** A star: sales joins customers, products and stores, each filtered. */
+const four: Query = {
+  tables: [
+    {
+      name: 'customers',
+      filters: [{ column: 'country', op: '=', value: 'IS' }],
+      indexes: [{ name: 'customers_pkey', column: 'customer_id' }],
+    },
+    {
+      name: 'products',
+      filters: [{ column: 'category', op: '=', value: 'books' }],
+      indexes: [{ name: 'products_pkey', column: 'product_id' }],
+    },
+    {
+      name: 'stores',
+      filters: [{ column: 'city', op: '=', value: 'Reykjavik' }],
+      indexes: [{ name: 'stores_pkey', column: 'store_id' }],
+    },
+    {
+      name: 'sales',
+      filters: [],
+      indexes: [
+        { name: 'sales_customer_id_idx', column: 'customer_id' },
+        { name: 'sales_product_id_idx', column: 'product_id' },
+        { name: 'sales_store_id_idx', column: 'store_id' },
+      ],
+    },
+  ],
+  joins: ['customer', 'product', 'store'].map((name) => ({
+    left: { table: `${name}s`, column: `${name}_id` },
+    right: { table: 'sales', column: `${name}_id` },
+  })),
+};
+
 describe('measure', () => {
   it('counts one table: its filters, and each index on the filters on its column', () => {
     const { sql, cardinalities } = record(one);
@@ -197,8 +231,22 @@ describe('measure', () => {
     ['one table', one],
     ['two tables', two],
     ['three tables', three],
+    ['four tables', four],
   ])('measures every cardinality rule 4 requires, for %s', (_, query) => {
     expect(rule4(query, record(query).cardinalities)).toEqual([]);
+  });
+
+  it('counts four tables: every connected set, and every lookup after one, once', () => {
+    const { sql, cardinalities } = record(four);
+    // sales with any of the 7 non-empty sets of the others; a lookup into
+    // sales after each other table, and into each other table after each of
+    // the 4 sets that hold sales and not it.
+    expect(cardinalities.joins).toHaveLength(7);
+    expect(cardinalities.lookups).toHaveLength(3 + 3 * 4);
+    expect(new Set(sql).size).toBe(sql.length);
+    expect(sql).toContain(
+      `SELECT count(*) FROM "customers", "products", "stores", "sales" WHERE "customers"."customer_id" = "sales"."customer_id" AND "products"."product_id" = "sales"."product_id" AND "stores"."store_id" = "sales"."store_id" AND "customers"."country" = 'IS' AND "products"."category" = 'books' AND "stores"."city" = 'Reykjavik'`,
+    );
   });
 
   it.each([-1, 1.5, Number.NaN, 2 ** 53])('rejects a count of %s', (rows) => {
