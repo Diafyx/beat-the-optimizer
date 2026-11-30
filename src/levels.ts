@@ -43,6 +43,13 @@ export const LEVEL_IDS = [
   'in-any-case',
   'in-cents',
   'two-guesses',
+  // Added for puzzles #31 to #36 (#141): queries with a LIMIT.
+  'still-pending',
+  'ten-of-many',
+  'nothing-to-find',
+  'touched-last-night',
+  'new-market',
+  'hash-first',
 ] as const;
 
 export type LevelLoader = () => Promise<Level>;

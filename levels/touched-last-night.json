@@ -1,0 +1,124 @@
+{
+  "format": 2,
+  "id": "touched-last-night",
+  "title": "Touched last night",
+  "story": [
+    "Last night a job reminded every customer with an unpaid order, and set reminded_on on each of those orders. ANALYZE had run the day before.",
+    "This morning finance wants any ten unpaid orders. The only index is on order_id."
+  ],
+  "sql": "SELECT orders.order_id, orders.amount\nFROM orders\nWHERE orders.status = 'unpaid'\nLIMIT 10",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "status = 'unpaid'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "delivered", "frequency": 0.9 },
+              { "value": "shipped", "frequency": 0.08 },
+              { "value": "unpaid", "frequency": 0.02 }
+            ],
+            "histogram": [],
+            "correlation": 0.816183
+          }
+        },
+        { "name": "address", "type": "text", "stats": null },
+        { "name": "reminded_on", "type": "date", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "orders_pkey", "column": "order_id" }]
+    }
+  ],
+  "joins": [],
+  "orderBy": null,
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 20000,
+        "indexes": [{ "index": "orders_pkey", "matched": 1000000 }]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "stops": [
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "seq" },
+          "scanned": 33140
+        },
+        "rows": [10],
+        "steps": []
+      },
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_pkey" },
+          "scanned": 427
+        },
+        "rows": [10],
+        "steps": []
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": { "first": { "table": "orders", "access": "seq" }, "steps": [] },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 12.85,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "orders",
+          "index": null,
+          "estimatedRows": 20307,
+          "estimatedCost": 26103.11,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 1708,
+    "optimizer": 33140,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_pkey" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL knew that 2% of the orders are unpaid, 20,000 of a million, and expected them to be spread through the table. Any ten will do, so it read the table from the start, expecting the tenth unpaid order after about 500 rows.",
+    "But an UPDATE does not change a row where it is stored. It writes a new version of the row, on the same page only when that page has room. Almost every page was full, so nearly all 20,000 reminded orders went to the end of the table, and only a few stayed where they were. The seq scan read 33,140 rows to find ten of those few.",
+    "orders_pkey reads the orders by number, and their numbers did not change, so the unpaid ones are still spread out among the others. Walking it found ten after 427 orders, 4 × 427 = 1,708. Without ORDER BY any order will do, so choose one that the matches are spread through. After a batch UPDATE, most of the rows it touched sit together at the end of the table."
+  ]
+}

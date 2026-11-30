@@ -1,0 +1,249 @@
+{
+  "format": 2,
+  "id": "hash-first",
+  "title": "Hash first",
+  "story": [
+    "The shop sells in Iceland, Norway and Sweden, and every order is paid in its customer's currency. The orders are stored by currency.",
+    "Accounts wants any ten orders paid in krónur by Icelandic customers, with the customer's name."
+  ],
+  "sql": "SELECT customers.name, orders.order_id\nFROM customers\nJOIN orders ON orders.customer_id = customers.customer_id\nWHERE customers.country = 'IS'\n  AND orders.currency = 'ISK'\nLIMIT 10",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": "country = 'IS'",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "SE", "frequency": 0.5 },
+              { "value": "NO", "frequency": 0.497 },
+              { "value": "IS", "frequency": 0.003 }
+            ],
+            "histogram": [],
+            "correlation": 0.4944448
+          }
+        }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "currency = 'ISK'",
+      "storedOrder": "currency",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "currency",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "SEK", "frequency": 0.500264 },
+              { "value": "NOK", "frequency": 0.496779 },
+              { "value": "ISK", "frequency": 0.002957 }
+            ],
+            "histogram": [],
+            "correlation": 1
+          }
+        },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "orders_pkey", "column": "order_id" }]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": null,
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 150,
+        "indexes": [{ "index": "customers_pkey", "matched": 50000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 2957,
+        "indexes": [{ "index": "orders_pkey", "matched": 1000000 }]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 2957 }],
+    "lookups": [{ "outer": ["orders"], "index": "customers_pkey", "fetched": 2957 }],
+    "stops": [
+      {
+        "order": ["customers", "orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "customers", "access": "seq" },
+          "scanned": 396
+        },
+        "rows": [1, 10],
+        "steps": [
+          {
+            "table": "orders",
+            "fetched": [],
+            "place": 1880,
+            "merge": { "rows": 15, "scanned": null, "indexes": [] }
+          }
+        ]
+      },
+      {
+        "order": ["customers", "orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "customers", "access": "index", "index": "customers_pkey" },
+          "scanned": 396
+        },
+        "rows": [1, 10],
+        "steps": [
+          {
+            "table": "orders",
+            "fetched": [],
+            "place": 1880,
+            "merge": { "rows": 15, "scanned": null, "indexes": [] }
+          }
+        ]
+      },
+      {
+        "order": ["orders", "customers"],
+        "start": { "kind": "scan", "scan": { "table": "orders", "access": "seq" }, "scanned": 10 },
+        "rows": [10, 10],
+        "steps": [
+          {
+            "table": "customers",
+            "fetched": [{ "index": "customers_pkey", "fetched": 10 }],
+            "place": 70,
+            "merge": null
+          }
+        ]
+      },
+      {
+        "order": ["orders", "customers"],
+        "start": { "kind": "sort", "before": "customers" },
+        "rows": [10, 10],
+        "steps": [
+          {
+            "table": "customers",
+            "fetched": [{ "index": "customers_pkey", "fetched": 10 }],
+            "place": 1,
+            "merge": {
+              "rows": 1,
+              "scanned": 396,
+              "indexes": [{ "index": "customers_pkey", "matched": 396 }]
+            }
+          }
+        ]
+      },
+      {
+        "order": ["orders", "customers"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_pkey" },
+          "scanned": 5108
+        },
+        "rows": [10, 10],
+        "steps": [
+          {
+            "table": "customers",
+            "fetched": [{ "index": "customers_pkey", "fetched": 10 }],
+            "place": 70,
+            "merge": null
+          }
+        ]
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "seq" },
+      "steps": [{ "join": "hash", "scan": { "table": "customers", "access": "seq" } }]
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 9,
+      "estimatedCost": 18910.64,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 9,
+          "estimatedCost": 18910.64,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "estimatedRows": 2957,
+              "estimatedCost": 17908,
+              "children": []
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 150,
+              "estimatedCost": 993,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 150,
+                  "estimatedCost": 993,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 100,
+    "optimizer": 50180,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "seq" },
+      "steps": [{ "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }]
+    }
+  },
+  "explanation": [
+    "PostgreSQL multiplied the two filters as if they were independent: 0.3% of the customers are Icelandic, 150 of 50,000, and 0.3% of the orders are in krónur, 2,957, so it expected the join to return 9 rows, fewer than the limit. Stopping early looked no better than reading everything, so it chose the cheapest whole plan: hash the 150 Icelanders, then read the orders.",
+    "But every krónur order belongs to an Icelander: the join has 2,957 rows. A hash join reads all of its hashed table before it returns a row, so it read all 50,000 customers. The orders are stored by currency and ISK comes first, so the scan of orders stopped after 10: 10 + 50,000, then 10 + 150 for the join and 10 for the result, 50,180 in all.",
+    "Look up each order's customer through customers_pkey instead, 4 × (10 + 10) = 80. That plan returns rows from the start and stops after the tenth: it costs 100. A hash join cannot return a row until it has read its whole hashed table, so under a LIMIT it pays for that table in full, however early the plan stops."
+  ]
+}

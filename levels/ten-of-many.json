@@ -1,0 +1,152 @@
+{
+  "format": 2,
+  "id": "ten-of-many",
+  "title": "Ten of many",
+  "story": [
+    "The Reykjavik office wants its ten oldest orders. The report form fills in the city and the country, so the query has both.",
+    "The orders are stored by city. There are indexes on city and on created_at."
+  ],
+  "sql": "SELECT orders.order_id, orders.created_at, orders.amount\nFROM orders\nWHERE orders.city = 'Reykjavik'\n  AND orders.country = 'IS'\nORDER BY orders.created_at\nLIMIT 10",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "city = 'Reykjavik' AND country = 'IS'",
+      "storedOrder": "city",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "created_at", "type": "date", "stats": null },
+        {
+          "name": "city",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 5,
+            "mostCommon": [
+              { "value": "Lisbon", "frequency": 0.3 },
+              { "value": "Madrid", "frequency": 0.25 },
+              { "value": "Paris", "frequency": 0.24 },
+              { "value": "London", "frequency": 0.2 },
+              { "value": "Reykjavik", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 1
+          }
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 5,
+            "mostCommon": [
+              { "value": "PT", "frequency": 0.3 },
+              { "value": "ES", "frequency": 0.25 },
+              { "value": "FR", "frequency": 0.24 },
+              { "value": "GB", "frequency": 0.2 },
+              { "value": "IS", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": -0.66572
+          }
+        },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_created_at_idx", "column": "created_at" },
+        { "name": "orders_city_idx", "column": "city" }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": { "table": "orders", "column": "created_at" },
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 10000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_created_at_idx", "matched": 1000000 },
+          { "index": "orders_city_idx", "matched": 10000 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "stops": [
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_created_at_idx" },
+          "scanned": 1832
+        },
+        "rows": [10],
+        "steps": []
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_city_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 305.61,
+      "children": [
+        {
+          "nodeType": "Sort",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 100,
+          "estimatedCost": 305.84,
+          "children": [
+            {
+              "nodeType": "Index Scan",
+              "relation": "orders",
+              "index": "orders_city_idx",
+              "estimatedRows": 100,
+              "estimatedCost": 303.43,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 7328,
+    "optimizer": 60000,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_created_at_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL knew that 1% of the orders are from Reykjavik and 1% from Iceland, and multiplied the two as if they were independent: 0.01% of a million, 100 orders. Sorting 100 looked cheap, so it found the Reykjavik orders through orders_city_idx and sorted them by date.",
+    "But every Reykjavik order is in Iceland, so 10,000 orders match, not 100. The table is stored by city, so the index read them at 1 an order, 10,000, and the sort that keeps the ten oldest cost 10,000 × 5 = 50,000: 60,000 in all.",
+    "With 1 order in 100 a match, walking orders_created_at_idx in date order finds ten quickly. It read 1,832 orders and stopped, 4 × 1,832 = 7,328, with no sort. The more rows match, the sooner a walk in order has ten of them. PostgreSQL thought there were few, so it found them all and sorted them."
+  ]
+}
