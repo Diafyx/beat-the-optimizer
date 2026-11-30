@@ -89,6 +89,30 @@ describe('levelSql', () => {
       ].join('\n'),
     );
   });
+  it('joins two tables on two columns in one JOIN, with each predicate', () => {
+    const twoColumns: Spec = {
+      ...example,
+      level: {
+        ...example.level,
+        filters: [],
+        joins: [
+          ...example.level.joins,
+          {
+            left: { table: 'customers', column: 'country' },
+            right: { table: 'orders', column: 'currency' },
+          },
+        ],
+        orderBy: null,
+      },
+    };
+    expect(levelSql(twoColumns)).toBe(
+      [
+        'SELECT customers.name, orders.amount',
+        'FROM customers',
+        'JOIN orders ON orders.customer_id = customers.customer_id AND orders.currency = customers.country',
+      ].join('\n'),
+    );
+  });
 });
 
 describe('tableFilter', () => {

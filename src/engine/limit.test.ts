@@ -44,21 +44,28 @@ const tableArbitrary = (name: string, indexes = 2): fc.Arbitrary<DataTable> =>
 const datasetArbitrary = (withLimit: boolean, min = 1, max = 3): fc.Arbitrary<Dataset> =>
   fc.integer({ min, max }).chain((size) => {
     const names = ['t0', 't1', 't2', 't3'].slice(0, size);
+    // Table i joins an earlier table, on one column pair, or without a LIMIT
+    // sometimes on both: the other column of each side too (docs/level-format.md, rule 3).
+    const other = (column: (typeof COLUMNS)[number]) => (column === 'id' ? 'ref' : 'id');
     const join = (i: number) =>
       fc
         .record({
           to: fc.nat({ max: i - 1 }),
           left: fc.constantFrom(...COLUMNS),
           right: fc.constantFrom(...COLUMNS),
+          both: withLimit ? fc.constant(false) : fc.boolean(),
         })
-        .map(({ to, left, right }): JoinPredicate => ({
-          left: { table: `t${String(to)}`, column: left },
-          right: { table: `t${String(i)}`, column: right },
-        }));
+        .map(({ to, left, right, both }): JoinPredicate[] => {
+          const pair = (l: string, r: string): JoinPredicate => ({
+            left: { table: `t${String(to)}`, column: l },
+            right: { table: `t${String(i)}`, column: r },
+          });
+          return both ? [pair(left, right), pair(other(left), other(right))] : [pair(left, right)];
+        });
     return fc
       .record({
         tables: fc.tuple(...names.map((name) => tableArbitrary(name, size === 4 ? 1 : 2))),
-        joins: fc.tuple(...names.slice(1).map((_, i) => join(i + 1))),
+        joins: fc.tuple(...names.slice(1).map((_, i) => join(i + 1))).map((all) => all.flat()),
         orderBy: fc.option(
           fc.record({ table: fc.constantFrom(...names), column: fc.constantFrom(...COLUMNS) }),
         ),

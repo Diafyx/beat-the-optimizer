@@ -19,6 +19,15 @@ function variant(path: Path, value: unknown): string {
 const customers = ['tables', 0];
 const orders = ['tables', 1];
 const level = ['level'];
+/** The example's join, and a second one between the same two tables. */
+const byCustomer = {
+  left: { table: 'customers', column: 'customer_id' },
+  right: { table: 'orders', column: 'customer_id' },
+};
+const byCountry = {
+  left: { table: 'customers', column: 'country' },
+  right: { table: 'orders', column: 'currency' },
+};
 
 describe('parseSpec', () => {
   it('reads the example spec', () => {
@@ -258,16 +267,38 @@ describe('parseSpec', () => {
       'two tables without a join',
       [...level, 'joins'],
       [],
-      'The joins must connect every table as a tree, with one join fewer than tables',
+      'The joins must connect every table as a tree, with one joined pair of tables fewer than tables, each pair joined on one column or two different ones',
     ],
     [
       'a table joined to itself',
       [...level, 'joins', 0, 'right'],
       { table: 'customers', column: 'name' },
-      'The joins must connect every table as a tree, with one join fewer than tables',
+      'The joins must connect every table as a tree, with one joined pair of tables fewer than tables, each pair joined on one column or two different ones',
+    ],
+    [
+      'three joins between two tables',
+      [...level, 'joins'],
+      [byCustomer, byCountry, { ...byCountry, right: { table: 'orders', column: 'amount' } }],
+      'The joins must connect every table as a tree, with one joined pair of tables fewer than tables, each pair joined on one column or two different ones',
+    ],
+    [
+      'the same join twice',
+      [...level, 'joins'],
+      [byCustomer, { left: byCustomer.right, right: byCustomer.left }],
+      'The joins must connect every table as a tree, with one joined pair of tables fewer than tables, each pair joined on one column or two different ones',
     ],
   ])('rejects %s', (_, path, value, problem) => {
     expect(() => parseSpec(variant(path, value))).toThrow(`Invalid level spec:\n  ${problem}`);
+  });
+
+  it('accepts a join on two columns, but not with a LIMIT', () => {
+    const twoColumns = variant([...level, 'joins'], [byCustomer, byCountry]);
+    expect(parseSpec(twoColumns).level.joins).toEqual([byCustomer, byCountry]);
+    const limited = parse(twoColumns) as { level: Record<string, unknown> };
+    limited.level['limit'] = 5;
+    expect(() => parseSpec(stringify(limited))).toThrow(
+      'Invalid level spec:\n  A level with a LIMIT joins each pair of tables on one column',
+    );
   });
 
   it('rejects a column that follows through a reference to a missing table', () => {

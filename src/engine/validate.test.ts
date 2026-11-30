@@ -12,6 +12,8 @@ const fixture = (name: string): Level =>
 const example = fixture('example-level');
 /** Four tables: sales joins customers, products and stores. */
 const star = fixture('star-level');
+/** shops joins orders on two columns, country and city. */
+const twoColumns = fixture('two-column-level');
 
 type Path = readonly (string | number)[];
 
@@ -122,6 +124,7 @@ describe('validateLevel', () => {
     ['the example level', example],
     ['a three-table chain', chain],
     ['the four-table star', star],
+    ['a join on two columns', twoColumns],
     [
       'a level whose locks allow its optimizer plan',
       variant(
@@ -257,12 +260,49 @@ describe('validateLevel', () => {
       ],
     ],
     [
-      'too many predicates',
+      'a predicate listed twice',
       variant(example, ['joins', 1], example.joins[0]),
+      [error(3, 'The join predicate authors.author_id = books.author_id is listed more than once')],
+    ],
+    [
+      'three predicates between two tables',
+      variant(
+        example,
+        ['joins'],
+        [
+          ...example.joins,
+          {
+            left: { table: 'authors', column: 'name' },
+            right: { table: 'books', column: 'title' },
+          },
+          {
+            left: { table: 'authors', column: 'country' },
+            right: { table: 'books', column: 'title' },
+          },
+        ],
+      ),
+      [error(3, 'authors, books are joined by 3 predicates; a join has one or two')],
+    ],
+    [
+      'a join on two columns with a LIMIT',
+      variant(twoColumns, ['limit'], 10),
       [
         error(
           3,
-          'The level has 2 tables and 2 join predicates; a tree has one fewer predicate than tables',
+          'orders, shops are joined on two columns, but a level with a LIMIT joins each pair of tables on one',
+        ),
+      ],
+    ],
+    [
+      'pairs of tables that form a cycle',
+      variant(chain, ['joins', 2], {
+        left: { table: 'a', column: 'id' },
+        right: { table: 'c', column: 'b_id' },
+      }),
+      [
+        error(
+          3,
+          'The level has 3 tables and 3 joined pairs of tables; a tree has one fewer pair than tables',
         ),
       ],
     ],
@@ -272,7 +312,13 @@ describe('validateLevel', () => {
         left: { table: 'a', column: 'id' },
         right: { table: 'b', column: 'id' },
       }),
-      [error(3, 'The join predicates do not connect every table')],
+      [
+        error(
+          3,
+          'The level has 3 tables and 1 joined pairs of tables; a tree has one fewer pair than tables',
+        ),
+        error(3, 'The join predicates do not connect every table'),
+      ],
     ],
     // Rule 4: cardinalities are complete.
     [
@@ -330,6 +376,16 @@ describe('validateLevel', () => {
       'a plan that joins without a predicate',
       variant(chain, ['optimizer', 'plan'], { ...allHash, steps: [...allHash.steps].reverse() }),
       [error(5, 'optimizer.plan joins c without a join predicate to a')],
+    ],
+    [
+      'an index nested loop off both join columns',
+      variant(twoColumns, [...bestSteps, 0, 'index'], 'orders_pkey'),
+      [
+        error(
+          5,
+          'costs.bestPlan looks up orders through orders_pkey, which is on orders.order_id, not on the join column orders.country or orders.city',
+        ),
+      ],
     ],
     [
       'an index nested loop off the join column',

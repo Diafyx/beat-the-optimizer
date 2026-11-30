@@ -3,7 +3,7 @@
  * cross products, every access path and every join method. A level has at
  * most four tables, so enumerating it is cheap and the best plan is exact.
  */
-import { joinPredicate, planCost, type PlanCost } from './cost.ts';
+import { joinPredicates, planCost, type PlanCost } from './cost.ts';
 import type { Level, Lock, Plan, Scan, ScoredTable, Scoring, Step } from './level.ts';
 
 /** The table each part of a plan reads, in join order. */
@@ -28,21 +28,20 @@ function scans(table: ScoredTable): Scan[] {
 
 /**
  * Every way to join `table` to `joined`: hash, nested loop and merge join
- * with each scan of it, then an index nested loop through each index on its
- * join column. None if no predicate joins it to `joined`.
+ * with each scan of it, then an index nested loop through each index on one
+ * of its join columns. None if no predicate joins it to `joined`.
  */
 function steps(level: Scoring, joined: readonly string[], table: ScoredTable): Step[] {
-  const predicate = joinPredicate(level, joined, table.name);
-  if (predicate === undefined) {
+  const columns = joinPredicates(level, joined, table.name).map(([, column]) => column.column);
+  if (columns.length === 0) {
     return [];
   }
-  const column = predicate[1].column;
   return [
     ...(['hash', 'nestedLoop', 'merge'] as const).flatMap((join) =>
       scans(table).map((scan): Step => ({ join, scan })),
     ),
     ...table.indexes
-      .filter((index) => index.column === column)
+      .filter((index) => columns.includes(index.column))
       .map((index): Step => ({ join: 'indexNestedLoop', table: table.name, index: index.name })),
   ];
 }

@@ -21,7 +21,7 @@ import type {
 import { ceilLog2 } from '../../src/engine/math.ts';
 import { generate } from '../../authoring/generate.ts';
 import type { Spec } from '../../authoring/spec.ts';
-import { joinPredicate, planCost } from '../../src/engine/cost.ts';
+import { joinPredicate, joinPredicates, planCost } from '../../src/engine/cost.ts';
 import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
 import { neededStops, type NeededStop } from '../../src/engine/stops.ts';
 import { connectedSets } from '../../src/engine/validate.ts';
@@ -302,29 +302,29 @@ export function levelFrom(data: Dataset): Level {
       joins: sets
         .filter((set) => set.length > 1)
         .map((set) => ({ tables: set, rows: joinRows(data, set).length })),
+      // A lookup fetches the rows that match on its index's column alone.
       lookups: sets.flatMap((outer) =>
         data.tables.flatMap((t) => {
-          const predicate = outer.includes(t.name)
-            ? undefined
-            : joinPredicate({ joins: data.joins }, outer, t.name);
-          if (predicate === undefined) {
-            return [];
-          }
-          const [left, right] = predicate;
-          return t.indexes
-            .filter((index) => index.column === right.column)
-            .map((index) => ({
-              outer,
-              index: index.name,
-              fetched: joinRows(data, outer).reduce(
-                (sum, tuple) =>
-                  sum +
-                  rowNumbers(t).filter(
-                    (row) => value(data, t.name, row, right.column) === valueAt(data, tuple, left),
-                  ).length,
-                0,
-              ),
-            }));
+          const predicates = outer.includes(t.name)
+            ? []
+            : joinPredicates({ joins: data.joins }, outer, t.name);
+          return predicates.flatMap(([left, right]) =>
+            t.indexes
+              .filter((index) => index.column === right.column)
+              .map((index) => ({
+                outer,
+                index: index.name,
+                fetched: joinRows(data, outer).reduce(
+                  (sum, tuple) =>
+                    sum +
+                    rowNumbers(t).filter(
+                      (row) =>
+                        value(data, t.name, row, right.column) === valueAt(data, tuple, left),
+                    ).length,
+                  0,
+                ),
+              })),
+          );
         }),
       ),
       ...(data.limit === undefined ? {} : { stops: [] }),
@@ -461,7 +461,10 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
 
   for (const step of plan.steps) {
     const name = step.join === 'indexNestedLoop' ? step.table : step.scan.table;
-    const predicate = joinPredicate(level, tables, name);
+    // One predicate, or two on different columns. A merge join is in order of
+    // the first; every one must hold for a row to join.
+    const predicates = joinPredicates(level, tables, name);
+    const [predicate] = predicates;
     if (predicate === undefined) {
       throw new Error(`No predicate joins ${name}`);
     }
@@ -469,19 +472,27 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
     const outer = top;
     const outerTables = [...tables];
     tables.push(name);
-    const match = (tuple: Tuple, row: number) =>
-      value(data, name, row, right.column) === valueAt(data, tuple, left);
+    const on = ([l, r]: readonly [ColumnRef, ColumnRef], tuple: Tuple, row: number) =>
+      value(data, name, row, r.column) === valueAt(data, tuple, l);
+    const match = (tuple: Tuple, row: number) => predicates.every((p) => on(p, tuple, row));
 
     let join: Generator<Tuple>;
     if (step.join === 'indexNestedLoop') {
       const charge = slots.add();
       const t = table(data, name);
+      // The index finds the rows that match on its column; the other
+      // predicate is checked on each one it fetches.
+      const column = indexColumn(data, { table: name, access: 'index', index: step.index });
+      const used = predicates.find(([, r]) => r.column === column);
+      if (used === undefined) {
+        throw new Error(`${step.index} is not on a join column of ${name}`);
+      }
       join = (function* () {
         for (const tuple of outer) {
           charge(RANDOM_ACCESS);
-          for (const row of rowNumbers(t).filter((r) => match(tuple, r))) {
+          for (const row of rowNumbers(t).filter((r) => on(used, tuple, r))) {
             charge(RANDOM_ACCESS);
-            if (passes(data, name, row)) {
+            if (passes(data, name, row) && match(tuple, row)) {
               yield { ...tuple, [name]: row };
             }
           }
@@ -567,7 +578,9 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
         }
       }
     }
-    orders.merge(`${left.table}.${left.column}`, `${right.table}.${right.column}`);
+    for (const [l, r] of predicates) {
+      orders.merge(`${l.table}.${l.column}`, `${r.table}.${r.column}`);
+    }
     const chargeOutput = slots.add();
     const joined = join;
     top = (function* () {

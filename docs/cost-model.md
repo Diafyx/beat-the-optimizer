@@ -43,7 +43,8 @@ The inputs of a join are costed by their own operators: a hash join of two
 seq scans costs both scans plus `L + R` plus its output. The inner side of an
 index nested loop is the exception: it has no scan, because its rows are
 fetched through the index, and `fetched` already counts them. Its filter is
-applied to the fetched rows at no cost.
+applied to the fetched rows at no cost, and so is the join's other predicate
+when it joins on two columns: the index matches on its own column only.
 
 A plan's cost is the sum of:
 
@@ -64,12 +65,15 @@ Sorts depend on which order rows arrive in. All orders are ascending.
 | Seq scan                       | The table's `storedOrder` column, or none |
 | Index scan                     | The index's column                        |
 | Nested loop, index nested loop | The left input's order                    |
-| Merge join                     | The join column                           |
+| Merge join                     | The join column of the first predicate    |
 | Hash join                      | None                                      |
 | Sort                           | The sort column                           |
 
 The two columns of a join predicate are equal in every row of its output, so
-order on one counts as order on the other from that join on. These rules match
+order on one counts as order on the other from that join on. A join on two
+columns has two predicates, and each pair is equal. A merge join sorts and
+walks its inputs on the first predicate's columns, and checks the second on
+each pair of rows it matches. These rules match
 what PostgreSQL's planner assumes: it never relies on a hash join's output
 order.
 
@@ -82,7 +86,8 @@ order.
   of its indexes. An index whose column has no predicate matches every row,
   which can still pay off for its order.
 - **Join methods**: hash join, nested loop and merge join always; index nested
-  loop when the new table has an index on its column of the joining predicate.
+  loop when the new table has an index on its column of a joining predicate,
+  either one when the join is on two columns.
 
 A level has at most four tables, so the engine enumerates every plan and the
 best cost is exact. It is computed over the whole plan space, ignoring the

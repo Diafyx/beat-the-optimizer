@@ -4,7 +4,7 @@
  * requires, run by the caller. With a LIMIT, measureStops measures the stops
  * the same way, after one query that finds each stop's row (ADR 0006, rule 8).
  */
-import { joinPredicate } from '../src/engine/cost.ts';
+import { joinPredicates } from '../src/engine/cost.ts';
 import type {
   Cardinalities,
   ColumnRef,
@@ -134,25 +134,25 @@ export function measure(query: Query, count: (sql: string) => number): Cardinali
       .filter((set) => set.length > 1)
       .map((set) => ({ tables: set, rows: run(set, [...predicates(set), ...filters(set)]) })),
     // An index nested loop fetches the inner rows that match each outer row
-    // on the join predicate, before the inner table's filters.
+    // on the predicate of its index's column, before the inner table's
+    // filters and any other predicate of the join.
     lookups: sets.flatMap((outer) =>
       query.tables
         .filter(({ name }) => !outer.includes(name))
-        .flatMap(({ name, indexes }) => {
-          const predicate = joinPredicate(query, outer, name);
-          if (predicate === undefined) return [];
-          const [outerColumn, innerColumn] = predicate;
-          return indexes
-            .filter((index) => index.column === innerColumn.column)
-            .map((index) => ({
-              outer,
-              index: index.name,
-              fetched: run(
-                [...outer, name],
-                [...predicates(outer), equal(outerColumn, innerColumn), ...filters(outer)],
-              ),
-            }));
-        }),
+        .flatMap(({ name, indexes }) =>
+          joinPredicates(query, outer, name).flatMap(([outerColumn, innerColumn]) =>
+            indexes
+              .filter((index) => index.column === innerColumn.column)
+              .map((index) => ({
+                outer,
+                index: index.name,
+                fetched: run(
+                  [...outer, name],
+                  [...predicates(outer), equal(outerColumn, innerColumn), ...filters(outer)],
+                ),
+              })),
+          ),
+        ),
     ),
   };
 }
