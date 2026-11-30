@@ -1,0 +1,95 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1039
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: products
+    rows: 10000
+    order: product_id
+    columns:
+      - name: product_id
+        type: integer
+        values: { kind: sequence }
+      - name: category
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: books, weight: 20 }
+            - { value: games, weight: 30 }
+            - { value: toys, weight: 50 }
+    indexes:
+      - { name: products_pkey, column: product_id, unique: true }
+  - name: stores
+    rows: 500
+    order: store_id
+    columns:
+      - name: store_id
+        type: integer
+        values: { kind: sequence }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: open, weight: 1 }
+    indexes:
+      - { name: stores_pkey, column: store_id, unique: true }
+  - name: sales
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: sale_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: product_id
+        type: integer
+        values: { kind: reference, table: products, column: product_id }
+      - name: store_id
+        type: integer
+        values: { kind: reference, table: stores, column: store_id }
+    indexes:
+      - { name: sales_pkey, column: sale_id, unique: true }
+      - { name: sales_customer_id_idx, column: customer_id }
+      - { name: sales_product_id_idx, column: product_id }
+      - { name: sales_store_id_idx, column: store_id }
+afterAnalyze:
+  - "UPDATE stores SET status = 'closed' WHERE store_id > 5"
+level:
+  id: smallest-first
+  title: Smallest first
+  story:
+    - 'Trial.'
+  select:
+    - { table: customers, column: name }
+    - { table: sales, column: sale_id }
+  filters:
+    - { table: stores, column: status, op: '=', value: open }
+    - { table: products, column: category, op: '=', value: books }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: sales, column: customer_id }
+    - left: { table: products, column: product_id }
+      right: { table: sales, column: product_id }
+    - left: { table: stores, column: store_id }
+      right: { table: sales, column: store_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: stores, column: status }
+    - { table: products, column: category }
+  explanation:
+    - 'Trial.'

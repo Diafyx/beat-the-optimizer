@@ -1,0 +1,172 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1042
+tables:
+  - name: warehouses
+    rows: 20
+    order: warehouse_id
+    columns:
+      - name: warehouse_id
+        type: integer
+        values: { kind: sequence }
+      - name: city
+        type: text
+        values:
+          kind: derived
+          column: warehouse_id
+          map:
+            - { from: 1, to: Reykjavik }
+            - { from: 2, to: Oslo }
+            - { from: 3, to: Stockholm }
+            - { from: 4, to: Copenhagen }
+            - { from: 5, to: Helsinki }
+            - { from: 6, to: Tallinn }
+            - { from: 7, to: Riga }
+            - { from: 8, to: Vilnius }
+            - { from: 9, to: Dublin }
+            - { from: 10, to: Lisbon }
+            - { from: 11, to: Madrid }
+            - { from: 12, to: Paris }
+            - { from: 13, to: Berlin }
+            - { from: 14, to: Vienna }
+            - { from: 15, to: Prague }
+            - { from: 16, to: Warsaw }
+            - { from: 17, to: Rome }
+            - { from: 18, to: Athens }
+            - { from: 19, to: Bern }
+            - { from: 20, to: Brussels }
+      - name: country
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Reykjavik, to: IS }
+            - { from: Oslo, to: 'NO' }
+            - { from: Stockholm, to: SE }
+            - { from: Copenhagen, to: DK }
+            - { from: Helsinki, to: FI }
+            - { from: Tallinn, to: EE }
+            - { from: Riga, to: LV }
+            - { from: Vilnius, to: LT }
+            - { from: Dublin, to: IE }
+            - { from: Lisbon, to: PT }
+            - { from: Madrid, to: ES }
+            - { from: Paris, to: FR }
+            - { from: Berlin, to: DE }
+            - { from: Vienna, to: AT }
+            - { from: Prague, to: CZ }
+            - { from: Warsaw, to: PL }
+            - { from: Rome, to: IT }
+            - { from: Athens, to: GR }
+            - { from: Bern, to: CH }
+            - { from: Brussels, to: BE }
+    indexes:
+      - { name: warehouses_pkey, column: warehouse_id, unique: true }
+  - name: drivers
+    rows: 2000
+    order: driver_id
+    columns:
+      - name: driver_id
+        type: integer
+        values: { kind: sequence }
+      - name: city
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: Reykjavik, weight: 30 }
+            - { value: Oslo, weight: 3.6842 }
+            - { value: Stockholm, weight: 3.6842 }
+            - { value: Copenhagen, weight: 3.6842 }
+            - { value: Helsinki, weight: 3.6842 }
+            - { value: Tallinn, weight: 3.6842 }
+            - { value: Riga, weight: 3.6842 }
+            - { value: Vilnius, weight: 3.6842 }
+            - { value: Dublin, weight: 3.6842 }
+            - { value: Lisbon, weight: 3.6842 }
+            - { value: Madrid, weight: 3.6842 }
+            - { value: Paris, weight: 3.6842 }
+            - { value: Berlin, weight: 3.6842 }
+            - { value: Vienna, weight: 3.6842 }
+            - { value: Prague, weight: 3.6842 }
+            - { value: Warsaw, weight: 3.6842 }
+            - { value: Rome, weight: 3.6842 }
+            - { value: Athens, weight: 3.6842 }
+            - { value: Bern, weight: 3.6842 }
+            - { value: Brussels, weight: 3.6842 }
+      - name: country
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Reykjavik, to: IS }
+            - { from: Oslo, to: 'NO' }
+            - { from: Stockholm, to: SE }
+            - { from: Copenhagen, to: DK }
+            - { from: Helsinki, to: FI }
+            - { from: Tallinn, to: EE }
+            - { from: Riga, to: LV }
+            - { from: Vilnius, to: LT }
+            - { from: Dublin, to: IE }
+            - { from: Lisbon, to: PT }
+            - { from: Madrid, to: ES }
+            - { from: Paris, to: FR }
+            - { from: Berlin, to: DE }
+            - { from: Vienna, to: AT }
+            - { from: Prague, to: CZ }
+            - { from: Warsaw, to: PL }
+            - { from: Rome, to: IT }
+            - { from: Athens, to: GR }
+            - { from: Bern, to: CH }
+            - { from: Brussels, to: BE }
+    indexes:
+      - { name: drivers_pkey, column: driver_id, unique: true }
+  - name: deliveries
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: delivery_id
+        type: integer
+        values: { kind: sequence }
+      - name: driver_id
+        type: integer
+        values: { kind: reference, table: drivers, column: driver_id }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: failed, weight: 0.3 }
+            - { value: delivered, weight: 99.7 }
+    indexes:
+      - { name: deliveries_pkey, column: delivery_id, unique: true }
+      - { name: deliveries_driver_id_idx, column: driver_id }
+      - { name: deliveries_status_idx, column: status }
+afterAnalyze: []
+level:
+  id: country-and-city
+  title: Country and city
+  story:
+    - 'Trial.'
+  select:
+    - { table: drivers, column: driver_id }
+    - { table: deliveries, column: delivery_id }
+  filters:
+    - { table: warehouses, column: warehouse_id, op: '=', value: 1 }
+    - { table: deliveries, column: status, op: '=', value: failed }
+  joins:
+    - left: { table: warehouses, column: country }
+      right: { table: drivers, column: country }
+    - left: { table: warehouses, column: city }
+      right: { table: drivers, column: city }
+    - left: { table: drivers, column: driver_id }
+      right: { table: deliveries, column: driver_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: drivers, column: city }
+    - { table: drivers, column: country }
+    - { table: deliveries, column: status }
+  explanation:
+    - 'Trial.'

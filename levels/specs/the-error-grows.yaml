@@ -1,0 +1,109 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1038
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: country
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: IS, weight: 1 }
+            - { value: 'NO', weight: 49.5 }
+            - { value: SE, weight: 49.5 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: zones
+    rows: 2000
+    order: zone_id
+    columns:
+      - name: zone_id
+        type: integer
+        values: { kind: sequence }
+      - name: code
+        type: text
+        values: { kind: label, prefix: 'Z-' }
+    indexes:
+      - { name: zones_pkey, column: zone_id, unique: true }
+  - name: orders
+    rows: 500000
+    order: order_id
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: currency
+        type: text
+        values:
+          kind: follows
+          through: customer_id
+          column: country
+          map:
+            - { from: IS, to: ISK }
+            - { from: 'NO', to: NOK }
+            - { from: SE, to: SEK }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+  - name: parcels
+    rows: 500000
+    order: parcel_id
+    columns:
+      - name: parcel_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+      - name: carrier
+        type: text
+        values:
+          kind: follows
+          through: order_id
+          column: currency
+          map:
+            - { from: ISK, to: Posturinn }
+            - { from: NOK, to: Posten }
+            - { from: SEK, to: PostNord }
+      - name: zone
+        type: text
+        values: { kind: reference, table: zones, column: code }
+    indexes:
+      - { name: parcels_pkey, column: parcel_id, unique: true }
+      - { name: parcels_order_id_idx, column: order_id }
+afterAnalyze: []
+level:
+  id: the-error-grows
+  title: The error grows
+  story:
+    - 'Trial.'
+  select:
+    - { table: parcels, column: parcel_id }
+    - { table: zones, column: zone_id }
+  filters:
+    - { table: customers, column: country, op: '=', value: IS }
+    - { table: orders, column: currency, op: '=', value: ISK }
+    - { table: parcels, column: carrier, op: '=', value: Posturinn }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+    - left: { table: orders, column: order_id }
+      right: { table: parcels, column: order_id }
+    - left: { table: parcels, column: zone }
+      right: { table: zones, column: code }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: customers, column: country }
+    - { table: orders, column: currency }
+    - { table: parcels, column: carrier }
+  explanation:
+    - 'Trial.'
