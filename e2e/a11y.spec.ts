@@ -1,7 +1,15 @@
 import AxeBuilder from '@axe-core/playwright';
 import { readdirSync } from 'node:fs';
 import type { Page, TestInfo } from '@playwright/test';
-import { LAUNCH_NOON, LIMIT_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
+import {
+  LAUNCH_NOON,
+  LIMIT_LEVEL,
+  STAR_LEVEL,
+  expect,
+  playToReview,
+  serveLevel,
+  test,
+} from './fixtures.ts';
 
 // The accessibility gate: no serious or critical axe violations against
 // WCAG 2.2 A and AA. Minor and moderate ones are attached to the report.
@@ -65,6 +73,17 @@ test.describe('accessibility @a11y', () => {
       await serveLevel(page, LIMIT_LEVEL);
       await checkLevel(page, testInfo, 'needle', 'limit', colorScheme);
       await expect(page.locator('.result .stops')).toBeVisible();
+    });
+
+    test(`a level with four tables at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await serveLevel(page, STAR_LEVEL);
+      await checkLevel(page, testInfo, 'needle', 'star', colorScheme);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      ).toBe(false);
     });
   }
 

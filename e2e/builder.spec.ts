@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs';
-import { LIMIT_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
+import { LIMIT_LEVEL, STAR_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
 
 const levels = readdirSync('levels')
   .filter((name) => name.endsWith('.json'))
@@ -82,6 +82,37 @@ test.describe('plan builder', () => {
     await expect(page.locator('.builder .stops')).toHaveText(
       'It can stop early. It stops as soon as it has 5 rows.',
     );
+    expect(await wide()).toBe(false);
+  });
+
+  test('plays a level with four tables to the review and races it, 320 px wide', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, STAR_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Books sold in Reykjavik');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^sales/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(title(page)).toHaveText('Which table do you join to it?');
+    await page.getByRole('button', { name: /^customers/ }).click();
+    await page.getByRole('button', { name: /^Look each one up/ }).click();
+    await expect(title(page)).toHaveText('Which table do you join next?');
+    await page.getByRole('button', { name: /^stores/ }).click();
+    await page.getByRole('button', { name: /^Look each one up/ }).click();
+    await expect(title(page)).toHaveText('How do you join products?');
+    await page.getByRole('button', { name: /^Look each one up/ }).click();
+    await expect(title(page)).toHaveText('Your plan');
+    await expect(summary(page)).toHaveCount(4);
+    expect(await wide()).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await expect(page.locator('.verdict')).toBeVisible();
+    await page.getByText('Why?').click();
+    await expect(page.getByRole('heading', { name: 'What the Optimizer did' })).toBeVisible();
     expect(await wide()).toBe(false);
   });
 

@@ -7,7 +7,8 @@ import { formatRatio } from './format.ts';
 import { describeMiss, worstMiss } from './reveal.ts';
 import { MAX_RUNS, renderRun, stopNote, timesBest } from './run.ts';
 
-const read = (id: string): Level => JSON.parse(readFileSync(`levels/${id}.json`, 'utf8')) as Level;
+const readFile = (file: string): Level => JSON.parse(readFileSync(file, 'utf8')) as Level;
+const read = (id: string): Level => readFile(`levels/${id}.json`);
 const text = (node: Element | null | undefined): string =>
   (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
@@ -65,41 +66,42 @@ describe('renderRun', () => {
     expect(run.element.querySelector('.verdict')).not.toBeNull();
   });
 
-  // The acceptance test of #23: the result is the engine's, for every level.
-  it.each(LEVEL_IDS)(
-    'in %s shows the engine’s costs for PostgreSQL’s plan and the best plan',
-    (id) => {
-      const level = read(id);
-      const { best, optimizer, bestPlan } = level.costs;
-      expect(planCost(level, level.optimizer.plan).total).toBe(optimizer);
-      expect(planCost(level, bestPlan).total).toBe(best);
-      const rows = (yours: number): string[][] => [
-        ['You', yours.toLocaleString('en-US'), timesBest(yours, best)],
-        ['The Optimizer', optimizer.toLocaleString('en-US'), timesBest(optimizer, best)],
-        ['Perfect plan', best.toLocaleString('en-US'), '1× best'],
-      ];
-      const miss = worstMiss(level);
+  // The acceptance test of #23: the result is the engine's, for every level,
+  // and for the authored example with four tables (#144).
+  it.each([
+    ...LEVEL_IDS.map((id) => [id, `levels/${id}.json`]),
+    ['the four-table example', 'authoring/fixtures/star-level.json'],
+  ])('in %s shows the engine’s costs for PostgreSQL’s plan and the best plan', (_, file) => {
+    const level = readFile(file);
+    const { best, optimizer, bestPlan } = level.costs;
+    expect(planCost(level, level.optimizer.plan).total).toBe(optimizer);
+    expect(planCost(level, bestPlan).total).toBe(best);
+    const rows = (yours: number): string[][] => [
+      ['You', yours.toLocaleString('en-US'), timesBest(yours, best)],
+      ['The Optimizer', optimizer.toLocaleString('en-US'), timesBest(optimizer, best)],
+      ['Perfect plan', best.toLocaleString('en-US'), '1× best'],
+    ];
+    const miss = worstMiss(level);
 
-      const asOptimizer = runPlan(level, level.optimizer.plan);
-      expect(costs(asOptimizer)).toEqual(rows(optimizer));
-      expect(text(asOptimizer.querySelector('.verdict'))).toBe(
-        optimizer === best ? 'A tie. Yours is the perfect plan.' : 'A tie.',
-      );
-      // The yellow flag, only where the Optimizer's estimate was off by 3× or more.
-      expect(text(asOptimizer.querySelector('.flag'))).toBe(
-        miss === null ? '' : `Yellow flag. ${describeMiss(miss)}`,
-      );
+    const asOptimizer = runPlan(level, level.optimizer.plan);
+    expect(costs(asOptimizer)).toEqual(rows(optimizer));
+    expect(text(asOptimizer.querySelector('.verdict'))).toBe(
+      optimizer === best ? 'A tie. Yours is the perfect plan.' : 'A tie.',
+    );
+    // The yellow flag, only where the Optimizer's estimate was off by 3× or more.
+    expect(text(asOptimizer.querySelector('.flag'))).toBe(
+      miss === null ? '' : `Yellow flag. ${describeMiss(miss)}`,
+    );
 
-      const asBest = runPlan(level, bestPlan);
-      expect(costs(asBest)).toEqual(rows(best));
-      expect(text(asBest.querySelector('.verdict'))).toBe(
-        best < optimizer
-          ? `You beat the Optimizer by ${formatRatio(optimizer / best)}! Yours is the perfect plan.`
-          : 'A tie. Yours is the perfect plan.',
-      );
-      expect([...asBest.querySelectorAll('.explanation p')].map(text)).toEqual(level.explanation);
-    },
-  );
+    const asBest = runPlan(level, bestPlan);
+    expect(costs(asBest)).toEqual(rows(best));
+    expect(text(asBest.querySelector('.verdict'))).toBe(
+      best < optimizer
+        ? `You beat the Optimizer by ${formatRatio(optimizer / best)}! Yours is the perfect plan.`
+        : 'A tie. Yours is the perfect plan.',
+    );
+    expect([...asBest.querySelectorAll('.explanation p')].map(text)).toEqual(level.explanation);
+  });
 
   it('says by how much a win beat the Optimizer, and nothing more for a tie or a loss (#134)', () => {
     const needle = read('needle');

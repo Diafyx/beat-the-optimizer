@@ -161,6 +161,38 @@ describe('renderPlanBuilder', () => {
     expect(screen(builder)[1]).toBe('How do you join order_lines?');
   });
 
+  it('builds a plan of four tables, asking twice which table joins next', () => {
+    const level = JSON.parse(readFileSync('authoring/fixtures/star-level.json', 'utf8')) as Level;
+    const onChange = vi.fn<(plan: Plan | null) => void>();
+    const builder = renderPlanBuilder(level, onChange);
+    tap(builder, 'sales');
+    tap(builder, 'Read every row');
+    expect(screen(builder)[1]).toBe('Which table do you join to it?');
+    tap(builder, 'customers');
+    tap(builder, 'Look each one up');
+    expect(screen(builder)[1]).toBe('Which table do you join next?');
+    tap(builder, 'stores');
+    tap(builder, 'Look each one up');
+    // products is the only table left.
+    expect(screen(builder)[1]).toBe('How do you join products?');
+    tap(builder, 'Look each one up');
+    expect(screen(builder)[1]).toBe('Your plan');
+    expect(summary(builder)).toEqual([
+      'Read every row of sales Seq scan',
+      'Join customers: look each one up Index nested loop through customers_pkey',
+      'Join stores: look each one up Index nested loop through stores_pkey',
+      'Join products: look each one up Index nested loop through products_pkey',
+    ]);
+    expect(onChange).toHaveBeenLastCalledWith({
+      first: { table: 'sales', access: 'seq' },
+      steps: [
+        { join: 'indexNestedLoop', table: 'customers', index: 'customers_pkey' },
+        { join: 'indexNestedLoop', table: 'stores', index: 'stores_pkey' },
+        { join: 'indexNestedLoop', table: 'products', index: 'products_pkey' },
+      ],
+    });
+  });
+
   it('goes straight to the review when the level leaves no choice', () => {
     const [authors] = example.tables;
     if (authors === undefined) throw new Error('no table');
