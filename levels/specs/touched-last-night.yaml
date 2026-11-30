@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1032
+tables:
+  - name: orders
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: delivered, weight: 90 }
+            - { value: shipped, weight: 8 }
+            - { value: unpaid, weight: 2 }
+      - name: address
+        type: text
+        values: { kind: label, prefix: 'Flat 4, 221 Long Harbour Road, parcel locker ' }
+      - name: reminded_on
+        type: date
+        values: { kind: dateRange, from: '2026-01-01', to: '2026-10-31' }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_status_idx, column: status }
+afterAnalyze:
+  - "UPDATE orders SET reminded_on = '2026-11-30' WHERE status = 'unpaid'"
+level:
+  id: touched-last-night
+  title: Touched last night
+  story:
+    - 'x'
+  select:
+    - { table: orders, column: order_id }
+    - { table: orders, column: amount }
+  filters:
+    - { table: orders, column: status, op: '=', value: unpaid }
+  joins: []
+  orderBy: null
+  limit: 10
+  locks: []
+  stats:
+    - { table: orders, column: status }
+  explanation:
+    - 'x'
