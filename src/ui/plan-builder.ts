@@ -5,7 +5,7 @@
  * answer and nothing locked is answered without asking. When the plan is
  * complete, a review screen lists it.
  */
-import type { Level, Plan, Scan, Step } from '../engine/index.ts';
+import { planStream, type Level, type Plan, type Scan, type Step } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount } from './format.ts';
 import { candidates, choices, type Question } from './plan-choices.ts';
@@ -116,6 +116,32 @@ const joining = (level: Level, step: Step): HTMLElement[] => {
 };
 
 /**
+ * Whether the plan can stop at the query's LIMIT, from the shape of the plan
+ * alone (ADR 0006, rules 2 and 3), so it gives nothing away.
+ */
+function stopping(level: Level, plan: Plan, limit: number): HTMLElement {
+  const stream = planStream(level, plan);
+  const has = `${formatCount(limit)} ${limit === 1 ? 'row' : 'rows'}`;
+  const say = (lead: string, ...rest: Child[]): HTMLElement =>
+    el('p', { class: 'stops' }, el('b', {}, lead), ' ', ...rest);
+  if (stream === null) {
+    return say(
+      'It reads everything.',
+      `It sorts every row for the ORDER BY before it returns the first, so it cannot stop at ${has}.`,
+    );
+  }
+  if (stream.start.kind === 'sort') {
+    return say(
+      'It can stop early.',
+      'It reads in full up to the sort for the merge join with ',
+      code(stream.start.before),
+      `. From there, it stops as soon as it has ${has}.`,
+    );
+  }
+  return say('It can stop early.', `It stops as soon as it has ${has}.`);
+}
+
+/**
  * The builder for `level`. `onChange` gets the plan when the review screen
  * shows it, and null when the player leaves it. `guesses` are the
  * Optimizer's row estimates, by table.
@@ -190,6 +216,7 @@ export function renderPlanBuilder(
           el('li', {}, ...reading(level, plan.first)),
           ...plan.steps.flatMap((s) => joining(level, s)),
         ),
+        ...(level.limit === undefined ? [] : [stopping(level, plan, level.limit)]),
         change,
       );
       onChange(plan);

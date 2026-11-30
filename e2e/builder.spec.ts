@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs';
-import { expect, playToReview, test } from './fixtures.ts';
+import { LIMIT_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
 
 const levels = readdirSync('levels')
   .filter((name) => name.endsWith('.json'))
@@ -61,6 +61,28 @@ test.describe('plan builder', () => {
       'Join parcels: sort both sides and zip them Merge join',
       'Read every row of parcels Seq scan',
     ]);
+  });
+
+  test('plays a level with a LIMIT to the review at phone width', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await serveLevel(page, LIMIT_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('The first small orders');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The query' }).click();
+    await expect(page.locator('pre.sql')).toContainText('LIMIT 5');
+    await page.getByRole('heading', { name: 'Limit', exact: true }).click();
+    await expect(page.getByText('The query returns the first 5 rows')).toBeVisible();
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^customers/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await page.getByRole('button', { name: /^Look each one up/ }).click();
+    await expect(title(page)).toHaveText('Your plan');
+    await expect(page.locator('.builder .stops')).toHaveText(
+      'It can stop early. It stops as soon as it has 5 rows.',
+    );
+    expect(await wide()).toBe(false);
   });
 
   for (const id of levels) {

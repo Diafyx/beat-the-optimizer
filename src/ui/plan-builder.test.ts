@@ -174,11 +174,53 @@ describe('renderPlanBuilder', () => {
     expect(buttons(builder, '.link-button')[0]?.hidden).toBe(true);
   });
 
+  it('adds nothing to the review of a level without a LIMIT', () => {
+    const builder = renderPlanBuilder(example);
+    tap(builder, 'authors');
+    tap(builder, 'Read every row');
+    tap(builder, 'Look each one up');
+    expect(builder.querySelector('.stops')).toBeNull();
+  });
+
   it('moves the focus to the title of each new screen', () => {
     const builder = renderPlanBuilder(example);
     document.body.replaceChildren(builder);
     expect(document.activeElement).not.toBe(builder.querySelector('h3'));
     tap(builder, 'books');
     expect(document.activeElement).toBe(builder.querySelector('h3'));
+  });
+});
+
+describe('renderPlanBuilder with a LIMIT (ADR 0006)', () => {
+  const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', 'utf8')) as Level;
+  const review = (...answers: string[]): string => {
+    const builder = renderPlanBuilder(limited);
+    for (const what of answers) tap(builder, what);
+    expect(text(builder.querySelector('h3'))).toBe('Your plan');
+    return text(builder.querySelector('.summary + .stops'));
+  };
+
+  it('says on the review whether the plan can stop at the LIMIT', () => {
+    // customers is stored in order of customer_id, the ORDER BY.
+    expect(review('customers', 'Read every row', 'Look each one up')).toBe(
+      'It can stop early. It stops as soon as it has 5 rows.',
+    );
+    expect(review('customers', 'Read every row', 'Match them in one pass', 'Read every row')).toBe(
+      'It reads everything. It sorts every row for the ORDER BY before it returns the first, so it cannot stop at 5 rows.',
+    );
+    // orders is in no order, so the merge join sorts it before it can stream.
+    expect(
+      review('orders', 'Read every row', 'Sort both sides and zip them', 'Read every row'),
+    ).toBe(
+      'It can stop early. It reads in full up to the sort for the merge join with customers. From there, it stops as soon as it has 5 rows.',
+    );
+  });
+
+  it('says a LIMIT of one row in the singular', () => {
+    const builder = renderPlanBuilder({ ...limited, limit: 1 });
+    for (const what of ['customers', 'Read every row', 'Look each one up']) tap(builder, what);
+    expect(text(builder.querySelector('.stops'))).toBe(
+      'It can stop early. It stops as soon as it has 1 row.',
+    );
   });
 });

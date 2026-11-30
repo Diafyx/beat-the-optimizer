@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures.ts';
+import { LIMIT_LEVEL, expect, serveLevel, test } from './fixtures.ts';
 
 test.describe('running a plan', () => {
   test('races the two plans, then shows the result and why', async ({ page }) => {
@@ -52,5 +52,43 @@ test.describe('running a plan', () => {
     await expect(page.getByText('No runs left for this puzzle.')).toBeVisible();
     // The Optimizer's estimates were right here, so there is no yellow flag.
     await expect(page.locator('.result .flag')).toHaveCount(0);
+  });
+
+  test('shows where each plan stopped at the LIMIT', async ({ page }) => {
+    await serveLevel(page, LIMIT_LEVEL);
+    await page.goto('/?level=needle');
+    await page.getByRole('button', { name: /^customers/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await page.getByRole('button', { name: /^Look each one up/ }).click();
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await expect(
+      page.getByText('You beat the Optimizer by 2.82×! Yours is the perfect plan.'),
+    ).toBeVisible();
+    // The lanes show the race only; the result says the same in words.
+    await expect(page.locator('.lane .stop')).toHaveText([
+      'Stopped at 5 rows',
+      'Stopped at 5 rows',
+    ]);
+    await expect(page.locator('.result .stops')).toHaveText(
+      'Both plans stopped as soon as they had 5 rows.',
+    );
+    await page.getByText('Why?').click();
+    await expect(page.locator('.operators li span:first-child')).toHaveText([
+      'Seq scan of customers, stopped after 5 rows',
+      'Index nested loop with orders, stopped after 5 rows',
+      'Join output, 5 rows',
+    ]);
+    // A step that wraps keeps its points on its own row, not in the next one.
+    await page.setViewportSize({ width: 360, height: 740 });
+    const overflow = await page
+      .locator('.operators li')
+      .evaluateAll((items) =>
+        items.map(
+          (li) =>
+            (li.lastElementChild?.getBoundingClientRect().bottom ?? 0) -
+            li.getBoundingClientRect().bottom,
+        ),
+      );
+    expect(overflow.every((by) => by <= 0)).toBe(true);
   });
 });

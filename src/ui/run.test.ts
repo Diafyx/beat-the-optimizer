@@ -5,7 +5,7 @@ import { planCost, type Level, type Plan } from '../engine/index.ts';
 import { LEVEL_IDS } from '../levels.ts';
 import { formatRatio } from './format.ts';
 import { describeMiss, worstMiss } from './reveal.ts';
-import { MAX_RUNS, renderRun, timesBest } from './run.ts';
+import { MAX_RUNS, renderRun, stopNote, timesBest } from './run.ts';
 
 const read = (id: string): Level => JSON.parse(readFileSync(`levels/${id}.json`, 'utf8')) as Level;
 const text = (node: Element | null | undefined): string =>
@@ -259,5 +259,116 @@ describe('renderRun', () => {
     expect(run.element.querySelector('.result')?.children).toHaveLength(0);
     await vi.runAllTimersAsync();
     expect(run.element.querySelector('.result .verdict')).not.toBeNull();
+  });
+});
+
+describe('renderRun with a LIMIT (ADR 0006)', () => {
+  // PostgreSQL's plan reads orders through its customer_id index (513); the
+  // best plan reads customers in order and looks their orders up (182).
+  const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', 'utf8')) as Level;
+  const customers = { table: 'customers', access: 'seq' } as const;
+  const lookup: Plan = {
+    first: customers,
+    steps: [{ join: 'indexNestedLoop', table: 'orders', index: 'orders_customer_id_idx' }],
+  };
+  const hash: Plan = {
+    first: customers,
+    steps: [{ join: 'hash', scan: { table: 'orders', access: 'seq' } }],
+  };
+  const items = (element: HTMLElement): string[] =>
+    [...element.querySelectorAll('.operators li span:first-child')].map(text);
+
+  it('says where each plan stopped, in the lanes and in the result', () => {
+    const element = runPlan(limited, lookup);
+    expect(costs(element)).toEqual([
+      ['You', '182', '1× best'],
+      ['The Optimizer', '513', '2.82× best'],
+      ['Perfect plan', '182', '1× best'],
+    ]);
+    expect(text(element.querySelector('.result .stops'))).toBe(
+      'Both plans stopped as soon as they had 5 rows.',
+    );
+    for (const kind of ['you', 'optimizer']) {
+      const lane = element.querySelector(`.lane.${kind}`);
+      expect(text(lane?.querySelector('.stop'))).toBe('Stopped at 5 rows');
+      expect(lane?.classList.contains('stopped')).toBe(true);
+    }
+    expect(items(element)).toEqual([
+      'Seq scan of customers, stopped after 5 rows',
+      'Index nested loop with orders, stopped after 5 rows',
+      'Join output, 5 rows',
+    ]);
+  });
+
+  it('shows a plan that sorts for the ORDER BY reading everything, and keeping the first rows', () => {
+    const element = runPlan(limited, hash);
+    expect(text(element.querySelector('.result .stops'))).toBe(
+      'The Optimizer’s plan stopped as soon as it had 5 rows. Yours did not stop early.',
+    );
+    const lane = element.querySelector('.lane.you');
+    expect(text(lane?.querySelector('.stop'))).toBe('');
+    expect(lane?.classList.contains('stopped')).toBe(false);
+    expect(items(element)).toEqual([
+      'Seq scan of customers',
+      'Seq scan of orders',
+      'Hash join with orders',
+      'Join output, 41 rows',
+      'Sort for the ORDER BY on customers.customer_id, keeping the first 5 rows',
+    ]);
+  });
+
+  it('marks a merge join’s inner scan that stopped at the stop’s join value', () => {
+    const merge: Plan = {
+      first: customers,
+      steps: [
+        {
+          join: 'merge',
+          scan: { table: 'orders', access: 'index', index: 'orders_customer_id_idx' },
+        },
+      ],
+    };
+    expect(items(runPlan(limited, merge))).toEqual([
+      'Seq scan of customers, stopped after 5 rows',
+      'Index scan of orders through orders_customer_id_idx, stopped after 16 rows',
+      'Merge join with orders, stopped after 5 rows',
+      'Join output, 5 rows',
+    ]);
+  });
+
+  it('shows where a lane stopped only once it finishes', async () => {
+    let resume = (): void => undefined;
+    const wait = (): Promise<void> =>
+      new Promise((resolve) => {
+        resume = resolve;
+      });
+    const step = async (): Promise<void> => {
+      resume();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const run = renderRun(limited, { reducedMotion: () => false, wait });
+    run.setPlan(lookup);
+    run.element.querySelector('button')?.click();
+    const stop = (kind: string): string => text(run.element.querySelector(`.lane.${kind} .stop`));
+    expect([stop('you'), stop('optimizer')]).toEqual(['', '']);
+    // The lights, then frame 9 of 24: 182 has finished, 513 has not.
+    for (let i = 0; i < 5 + 8; i += 1) await step();
+    expect([stop('you'), stop('optimizer')]).toEqual(['Stopped at 5 rows', '']);
+    for (let i = 0; i < 16; i += 1) await step();
+    expect([stop('you'), stop('optimizer')]).toEqual(['Stopped at 5 rows', 'Stopped at 5 rows']);
+  });
+
+  it('adds nothing to a race without a LIMIT', () => {
+    const element = runPlan(read('needle'), read('needle').costs.bestPlan);
+    expect(element.querySelectorAll('.stop, .stops, .stopped')).toHaveLength(0);
+  });
+});
+
+describe('stopNote', () => {
+  it('says which plans stopped at the LIMIT', () => {
+    expect(stopNote(1, true, false)).toBe(
+      'Your plan stopped as soon as it had 1 row. The Optimizer’s did not stop early.',
+    );
+    expect(stopNote(10, false, false)).toBe('Neither plan stopped early.');
   });
 });

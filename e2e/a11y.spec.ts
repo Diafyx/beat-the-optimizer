@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { readdirSync } from 'node:fs';
 import type { Page, TestInfo } from '@playwright/test';
-import { LAUNCH_NOON, expect, playToReview, test } from './fixtures.ts';
+import { LAUNCH_NOON, LIMIT_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
 
 // The accessibility gate: no serious or critical axe violations against
 // WCAG 2.2 A and AA. Minor and moderate ones are attached to the report.
@@ -22,30 +22,50 @@ async function blockingViolations(page: Page, testInfo: TestInfo, name: string):
     .map((v) => `${String(v.impact)}: ${v.id} (${v.help}) on ${String(v.nodes.length)} element(s)`);
 }
 
+/** Checks a level's screens: the level with every fold open, the review and the result. */
+async function checkLevel(
+  page: Page,
+  testInfo: TestInfo,
+  id: string,
+  name: string,
+  colorScheme: 'light' | 'dark',
+): Promise<void> {
+  await page.emulateMedia({ colorScheme });
+  await page.goto(`/?level=${id}`);
+  await expect(page.getByRole('heading', { level: 2 })).toBeVisible();
+  // Open what folds away, so axe checks it too.
+  await page.locator('details').evaluateAll((all) => {
+    for (const details of all) (details as HTMLDetailsElement).open = true;
+  });
+  expect(await blockingViolations(page, testInfo, `${name}-${colorScheme}`)).toEqual([]);
+  await playToReview(page);
+  expect(await blockingViolations(page, testInfo, `${name}-${colorScheme}-review`)).toEqual([]);
+  // The result, with Why? open.
+  await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: /^Race/ }).click();
+  await page.getByText('Why?').click();
+  await expect(page.getByRole('heading', { name: 'What the Optimizer did' })).toBeVisible();
+  expect(await blockingViolations(page, testInfo, `${name}-${colorScheme}-result`)).toEqual([]);
+}
+
 test.describe('accessibility @a11y', () => {
   for (const colorScheme of ['light', 'dark'] as const) {
     for (const id of levels) {
       test(`${id} in the ${colorScheme} theme has no serious or critical violations`, async ({
         page,
       }, testInfo) => {
-        await page.emulateMedia({ colorScheme });
-        await page.goto(`/?level=${id}`);
-        await expect(page.getByRole('heading', { level: 2 })).toBeVisible();
-        // Open what folds away, so axe checks it too.
-        await page.locator('details').evaluateAll((all) => {
-          for (const details of all) (details as HTMLDetailsElement).open = true;
-        });
-        expect(await blockingViolations(page, testInfo, `${id}-${colorScheme}`)).toEqual([]);
-        await playToReview(page);
-        expect(await blockingViolations(page, testInfo, `${id}-${colorScheme}-review`)).toEqual([]);
-        // The result, with Why? open.
-        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-        await page.getByRole('button', { name: /^Race/ }).click();
-        await page.getByText('Why?').click();
-        await expect(page.getByRole('heading', { name: 'What the Optimizer did' })).toBeVisible();
-        expect(await blockingViolations(page, testInfo, `${id}-${colorScheme}-result`)).toEqual([]);
+        await checkLevel(page, testInfo, id, id, colorScheme);
       });
     }
+
+    test(`a level with a LIMIT at phone width in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await serveLevel(page, LIMIT_LEVEL);
+      await checkLevel(page, testInfo, 'needle', 'limit', colorScheme);
+      await expect(page.locator('.result .stops')).toBeVisible();
+    });
   }
 
   test.describe('first visit', () => {
