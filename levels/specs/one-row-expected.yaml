@@ -63,7 +63,7 @@ tables:
     indexes:
       - { name: warehouses_pkey, column: warehouse_id, unique: true }
   - name: drivers
-    rows: 2000
+    rows: 400
     order: driver_id
     columns:
       - name: driver_id
