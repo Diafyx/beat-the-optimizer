@@ -91,7 +91,8 @@ level:
   id: still-pending
   title: Still pending
   story:
-    - 'x'
+    - 'The shop took a million orders in November. The warehouse ships each order the day after it comes in, and the courier delivers it a few days later.'
+    - 'Support wants the ten oldest pending orders, to chase the warehouse. The orders are stored in the order they came in.'
   select:
     - { table: orders, column: order_id }
     - { table: orders, column: placed_on }
@@ -106,4 +107,6 @@ level:
     - { table: orders, column: placed_on }
     - { table: orders, column: status }
   explanation:
-    - 'x'
+    - 'PostgreSQL knew that 1% of the orders are pending, 10,239 of a million, and expected them to be spread evenly through November. Walking orders_placed_on_idx in date order, it expected the tenth pending order after about 1,000 orders, so it chose the walk and planned to stop there.'
+    - 'But every pending order was placed today, 30 November, the last date in the index. The walk read every order from the 1st to the 29th before it found ten: 989,771 orders, at 1 an order because the table is stored in date order.'
+    - 'Find the 10,239 pending orders through orders_status_idx instead, 4 × 10,239 = 40,956, and sort them, keeping only the ten oldest, 10,239 × 5 = 51,195: the plan costs 92,151. PostgreSQL assumes the rows it wants are spread evenly through an index. When they all sit at the far end, a walk that hopes to stop early reads almost everything first.'

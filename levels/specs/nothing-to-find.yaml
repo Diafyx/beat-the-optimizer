@@ -44,7 +44,8 @@ level:
   id: nothing-to-find
   title: Nothing to find
   story:
-    - 'x'
+    - "Every order is paid in its country's currency: euros in Portugal, Spain and France, pounds in Britain and krónur in Iceland."
+    - 'A nightly check looks for orders from Iceland paid in euros, oldest first, ten at a time. There should be none. The orders are stored by date.'
   select:
     - { table: orders, column: order_id }
     - { table: orders, column: created_at }
@@ -60,4 +61,6 @@ level:
     - { table: orders, column: country }
     - { table: orders, column: currency }
   explanation:
-    - 'x'
+    - 'PostgreSQL multiplied the shares as if they were independent: 1% of the orders are from Iceland and 79% are in euros, so it expected 0.79% of a million, 7,900 orders. Walking orders_created_at_idx in date order, it expected the tenth after about 1,300 orders and planned to stop there.'
+    - 'But no order from Iceland is in euros. The walk never found a tenth row, or a first, so it never stopped: it read all 1,000,000 orders, at 1 an order because the table is stored by date.'
+    - 'Read the 10,000 Icelandic orders through orders_country_idx instead, 4 × 10,000 = 40,000, and sort what is left, which is nothing: the plan costs 40,000. A LIMIT saves work only once the plan has found its rows. A check that finds nothing reads everything, so start where there is least to read.'

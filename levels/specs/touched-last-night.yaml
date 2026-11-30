@@ -27,14 +27,14 @@ tables:
         values: { kind: uniform, min: 1, max: 500 }
     indexes:
       - { name: orders_pkey, column: order_id, unique: true }
-      - { name: orders_status_idx, column: status }
 afterAnalyze:
   - "UPDATE orders SET reminded_on = '2026-11-30' WHERE status = 'unpaid'"
 level:
   id: touched-last-night
   title: Touched last night
   story:
-    - 'x'
+    - 'Last night a job reminded every customer with an unpaid order, and set reminded_on on each of those orders. ANALYZE had run the day before.'
+    - 'This morning finance wants any ten unpaid orders. The only index is on order_id.'
   select:
     - { table: orders, column: order_id }
     - { table: orders, column: amount }
@@ -47,4 +47,6 @@ level:
   stats:
     - { table: orders, column: status }
   explanation:
-    - 'x'
+    - 'PostgreSQL knew that 2% of the orders are unpaid, 20,000 of a million, and expected them to be spread through the table. Any ten will do, so it read the table from the start, expecting the tenth unpaid order after about 500 rows.'
+    - 'But an UPDATE does not change a row where it is stored. It writes a new version of the row, and the pages were full, so all 20,000 reminded orders went to the end of the table. The seq scan read the 980,000 others first: 980,010 rows.'
+    - 'orders_pkey reads the orders by number, and their numbers did not change, so the unpaid ones are still spread out among the others. Walking it found ten after 427 orders, 4 × 427 = 1,708. Without ORDER BY any order will do, so choose one that the matches are spread through. After a batch UPDATE, the rows it touched sit together at the end of the table.'
