@@ -73,7 +73,7 @@ its own:
 | `e2e`            | Playwright on Chromium, Firefox, WebKit and a mobile viewport            |
 | `a11y`           | axe (WCAG 2.2 A and AA) on desktop Chromium and the mobile viewport      |
 | `lighthouse`     | Lighthouse CI on mobile, budgets in `lighthouserc.json`                  |
-| `bundle-size`    | Gzipped JavaScript in `dist/` within 60 kB                               |
+| `bundle-size`    | Gzipped JavaScript: the app within 25 kB, and each level within 4 kB     |
 | `mutation`       | Stryker on `src/engine`, at least 90% of mutants killed (nightly)        |
 | `links-all`      | The link check on every Markdown file (nightly)                          |
 | `build`          | Production build into `dist/`                                            |
@@ -83,6 +83,12 @@ its own:
 `pr-size` and `pr-hygiene` need a pull request and a GitHub token, so they run
 only in CI; their rules are in `scripts/lib/pr-size.ts` and
 `scripts/lib/pr-rules.ts`, and `npm run unit` tests them.
+
+`bundle-size` budgets what one page loads. Each level file is its own chunk,
+loaded only when it is played (`src/levels.ts`), so a player downloads the app
+and one level. The app (every file that is not a level) has 25 kB, and each
+level has 4 kB on its own. The levels together have no budget, so adding a
+level never fails the job. The rules are in `scripts/lib/bundle-size.ts`.
 
 ## Branches
 
@@ -220,7 +226,7 @@ because the path filters said it was not needed:
 | Level authoring                                   | Pull requests touching `authoring/` or `levels/` regenerate the levels against PostgreSQL in CI and fail on any difference |
 | Browsers                                          | Playwright end-to-end tests pass on Chromium, Firefox, WebKit and a mobile viewport                                        |
 | Accessibility                                     | No serious or critical axe violations                                                                                      |
-| Performance                                       | Lighthouse CI budgets on mobile (`lighthouserc.json`) and 60 kB of gzipped JavaScript                                      |
+| Performance                                       | Lighthouse CI budgets on mobile (`lighthouserc.json`); gzipped JavaScript of 25 kB for the app and 4 kB for each level     |
 | Mutation score, `src/engine` (nightly)            | 90% or more of mutants killed; a drop below fails the nightly run and opens an issue                                       |
 
 Each coverage exclusion comment needs a reason on the same line.
