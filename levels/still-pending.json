@@ -1,0 +1,175 @@
+{
+  "format": 2,
+  "id": "still-pending",
+  "title": "Still pending",
+  "story": [
+    "The shop took a million orders in November. The warehouse ships each order the day after it comes in, and the courier delivers it a few days later.",
+    "Support wants the ten oldest pending orders, to chase the warehouse. The orders are stored in the order they came in."
+  ],
+  "sql": "SELECT orders.order_id, orders.placed_on, orders.amount\nFROM orders\nWHERE orders.status = 'pending'\nORDER BY orders.placed_on\nLIMIT 10",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "status = 'pending'",
+      "storedOrder": "placed_on",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        {
+          "name": "placed_on",
+          "type": "date",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 30,
+            "mostCommon": [
+              { "value": "2026-11-01", "frequency": 0.03413 },
+              { "value": "2026-11-02", "frequency": 0.03413 },
+              { "value": "2026-11-03", "frequency": 0.03413 },
+              { "value": "2026-11-04", "frequency": 0.03413 },
+              { "value": "2026-11-05", "frequency": 0.03413 },
+              { "value": "2026-11-06", "frequency": 0.03413 },
+              { "value": "2026-11-07", "frequency": 0.03413 },
+              { "value": "2026-11-08", "frequency": 0.03413 },
+              { "value": "2026-11-09", "frequency": 0.03413 },
+              { "value": "2026-11-10", "frequency": 0.03413 },
+              { "value": "2026-11-11", "frequency": 0.03413 },
+              { "value": "2026-11-12", "frequency": 0.03413 },
+              { "value": "2026-11-13", "frequency": 0.03413 },
+              { "value": "2026-11-14", "frequency": 0.03413 },
+              { "value": "2026-11-15", "frequency": 0.03413 },
+              { "value": "2026-11-16", "frequency": 0.03413 },
+              { "value": "2026-11-17", "frequency": 0.03413 },
+              { "value": "2026-11-18", "frequency": 0.03413 },
+              { "value": "2026-11-19", "frequency": 0.03413 },
+              { "value": "2026-11-20", "frequency": 0.03413 },
+              { "value": "2026-11-21", "frequency": 0.034129 },
+              { "value": "2026-11-22", "frequency": 0.034129 },
+              { "value": "2026-11-23", "frequency": 0.034129 },
+              { "value": "2026-11-24", "frequency": 0.034129 },
+              { "value": "2026-11-25", "frequency": 0.034129 },
+              { "value": "2026-11-26", "frequency": 0.034129 },
+              { "value": "2026-11-27", "frequency": 0.034129 },
+              { "value": "2026-11-28", "frequency": 0.034129 },
+              { "value": "2026-11-29", "frequency": 0.034129 },
+              { "value": "2026-11-30", "frequency": 0.010239 }
+            ],
+            "histogram": [],
+            "correlation": 1
+          }
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "delivered", "frequency": 0.853245 },
+              { "value": "shipped", "frequency": 0.136516 },
+              { "value": "pending", "frequency": 0.010239 }
+            ],
+            "histogram": [],
+            "correlation": 0.9987692
+          }
+        },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_placed_on_idx", "column": "placed_on" },
+        { "name": "orders_status_idx", "column": "status" }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": { "table": "orders", "column": "placed_on" },
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 10239,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_placed_on_idx", "matched": 1000000 },
+          { "index": "orders_status_idx", "matched": 10239 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "stops": [
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "seq" },
+          "scanned": 989771
+        },
+        "rows": [10],
+        "steps": []
+      },
+      {
+        "order": ["orders"],
+        "start": {
+          "kind": "scan",
+          "scan": { "table": "orders", "access": "index", "index": "orders_placed_on_idx" },
+          "scanned": 989771
+        },
+        "rows": [10],
+        "steps": []
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_placed_on_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 27.08,
+      "children": [
+        {
+          "nodeType": "Index Scan",
+          "relation": "orders",
+          "index": "orders_placed_on_idx",
+          "estimatedRows": 10239,
+          "estimatedCost": 27291.42,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 92151,
+    "optimizer": 989771,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_status_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL knew that 1% of the orders are pending, 10,239 of a million, and expected them to be spread evenly through November. Walking orders_placed_on_idx in date order, it expected the tenth pending order after about 1,000 orders, so it chose the walk and planned to stop there.",
+    "But every pending order was placed today, 30 November, the last date in the index. The walk read every order from the 1st to the 29th before it found ten: 989,771 orders, at 1 an order because the table is stored in date order.",
+    "Find the 10,239 pending orders through orders_status_idx instead, 4 × 10,239 = 40,956, and sort them, keeping only the ten oldest, 10,239 × 5 = 51,195: the plan costs 92,151. PostgreSQL assumes the rows it wants are spread evenly through an index. When they all sit at the far end, a walk that hopes to stop early reads almost everything first."
+  ]
+}

@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1037
+tables:
+  - name: orders
+    rows: 1000000
+    order: city
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: created_at
+        type: date
+        values: { kind: dateRange, from: '2024-01-01', to: '2026-11-30' }
+      - name: city
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: Lisbon, weight: 30 }
+            - { value: Madrid, weight: 25 }
+            - { value: Paris, weight: 24 }
+            - { value: London, weight: 20 }
+            - { value: Reykjavik, weight: 1 }
+      - name: country
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Lisbon, to: PT }
+            - { from: Madrid, to: ES }
+            - { from: Paris, to: FR }
+            - { from: London, to: GB }
+            - { from: Reykjavik, to: IS }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_created_at_idx, column: created_at }
+      - { name: orders_city_idx, column: city }
+afterAnalyze: []
+level:
+  id: ten-of-many
+  title: Ten of many
+  story:
+    - 'The Reykjavik office wants its ten oldest orders. The report form fills in the city and the country, so the query has both.'
+    - 'The orders are stored by city. There are indexes on city and on created_at.'
+  select:
+    - { table: orders, column: order_id }
+    - { table: orders, column: created_at }
+    - { table: orders, column: amount }
+  filters:
+    - { table: orders, column: city, op: '=', value: Reykjavik }
+    - { table: orders, column: country, op: '=', value: IS }
+  joins: []
+  orderBy: { table: orders, column: created_at }
+  limit: 10
+  locks: []
+  stats:
+    - { table: orders, column: city }
+    - { table: orders, column: country }
+  explanation:
+    - 'PostgreSQL knew that 1% of the orders are from Reykjavik and 1% from Iceland, and multiplied the two as if they were independent: 0.01% of a million, 100 orders. Sorting 100 looked cheap, so it found the Reykjavik orders through orders_city_idx and sorted them by date.'
+    - 'But every Reykjavik order is in Iceland, so 10,000 orders match, not 100. The table is stored by city, so the index read them at 1 an order, 10,000, and the sort that keeps the ten oldest cost 10,000 × 5 = 50,000: 60,000 in all.'
+    - 'With 1 order in 100 a match, walking orders_created_at_idx in date order finds ten quickly. It read 1,832 orders and stopped, 4 × 1,832 = 7,328, with no sort. The more rows match, the sooner a walk in order has ten of them. PostgreSQL thought there were few, so it found them all and sorted them.'

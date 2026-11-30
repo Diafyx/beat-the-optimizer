@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1031
+tables:
+  - name: orders
+    rows: 1000000
+    order: placed_on
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: placed_on
+        type: date
+        values:
+          kind: weighted
+          weights:
+            - { value: '2026-11-01', weight: 10 }
+            - { value: '2026-11-02', weight: 10 }
+            - { value: '2026-11-03', weight: 10 }
+            - { value: '2026-11-04', weight: 10 }
+            - { value: '2026-11-05', weight: 10 }
+            - { value: '2026-11-06', weight: 10 }
+            - { value: '2026-11-07', weight: 10 }
+            - { value: '2026-11-08', weight: 10 }
+            - { value: '2026-11-09', weight: 10 }
+            - { value: '2026-11-10', weight: 10 }
+            - { value: '2026-11-11', weight: 10 }
+            - { value: '2026-11-12', weight: 10 }
+            - { value: '2026-11-13', weight: 10 }
+            - { value: '2026-11-14', weight: 10 }
+            - { value: '2026-11-15', weight: 10 }
+            - { value: '2026-11-16', weight: 10 }
+            - { value: '2026-11-17', weight: 10 }
+            - { value: '2026-11-18', weight: 10 }
+            - { value: '2026-11-19', weight: 10 }
+            - { value: '2026-11-20', weight: 10 }
+            - { value: '2026-11-21', weight: 10 }
+            - { value: '2026-11-22', weight: 10 }
+            - { value: '2026-11-23', weight: 10 }
+            - { value: '2026-11-24', weight: 10 }
+            - { value: '2026-11-25', weight: 10 }
+            - { value: '2026-11-26', weight: 10 }
+            - { value: '2026-11-27', weight: 10 }
+            - { value: '2026-11-28', weight: 10 }
+            - { value: '2026-11-29', weight: 10 }
+            - { value: '2026-11-30', weight: 3 }
+      - name: status
+        type: text
+        values:
+          kind: derived
+          column: placed_on
+          map:
+            - { from: '2026-11-01', to: delivered }
+            - { from: '2026-11-02', to: delivered }
+            - { from: '2026-11-03', to: delivered }
+            - { from: '2026-11-04', to: delivered }
+            - { from: '2026-11-05', to: delivered }
+            - { from: '2026-11-06', to: delivered }
+            - { from: '2026-11-07', to: delivered }
+            - { from: '2026-11-08', to: delivered }
+            - { from: '2026-11-09', to: delivered }
+            - { from: '2026-11-10', to: delivered }
+            - { from: '2026-11-11', to: delivered }
+            - { from: '2026-11-12', to: delivered }
+            - { from: '2026-11-13', to: delivered }
+            - { from: '2026-11-14', to: delivered }
+            - { from: '2026-11-15', to: delivered }
+            - { from: '2026-11-16', to: delivered }
+            - { from: '2026-11-17', to: delivered }
+            - { from: '2026-11-18', to: delivered }
+            - { from: '2026-11-19', to: delivered }
+            - { from: '2026-11-20', to: delivered }
+            - { from: '2026-11-21', to: delivered }
+            - { from: '2026-11-22', to: delivered }
+            - { from: '2026-11-23', to: delivered }
+            - { from: '2026-11-24', to: delivered }
+            - { from: '2026-11-25', to: delivered }
+            - { from: '2026-11-26', to: shipped }
+            - { from: '2026-11-27', to: shipped }
+            - { from: '2026-11-28', to: shipped }
+            - { from: '2026-11-29', to: shipped }
+            - { from: '2026-11-30', to: pending }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_placed_on_idx, column: placed_on }
+      - { name: orders_status_idx, column: status }
+afterAnalyze: []
+level:
+  id: still-pending
+  title: Still pending
+  story:
+    - 'The shop took a million orders in November. The warehouse ships each order the day after it comes in, and the courier delivers it a few days later.'
+    - 'Support wants the ten oldest pending orders, to chase the warehouse. The orders are stored in the order they came in.'
+  select:
+    - { table: orders, column: order_id }
+    - { table: orders, column: placed_on }
+    - { table: orders, column: amount }
+  filters:
+    - { table: orders, column: status, op: '=', value: pending }
+  joins: []
+  orderBy: { table: orders, column: placed_on }
+  limit: 10
+  locks: []
+  stats:
+    - { table: orders, column: placed_on }
+    - { table: orders, column: status }
+  explanation:
+    - 'PostgreSQL knew that 1% of the orders are pending, 10,239 of a million, and expected them to be spread evenly through November. Walking orders_placed_on_idx in date order, it expected the tenth pending order after about 1,000 orders, so it chose the walk and planned to stop there.'
+    - 'But every pending order was placed today, 30 November, the last date in the index. The walk read every order from the 1st to the 29th before it found ten: 989,771 orders, at 1 an order because the table is stored in date order.'
+    - 'Find the 10,239 pending orders through orders_status_idx instead, 4 × 10,239 = 40,956, and sort them, keeping only the ten oldest, 10,239 × 5 = 51,195: the plan costs 92,151. PostgreSQL assumes the rows it wants are spread evenly through an index. When they all sit at the far end, a walk that hopes to stop early reads almost everything first.'

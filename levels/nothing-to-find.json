@@ -1,0 +1,130 @@
+{
+  "format": 2,
+  "id": "nothing-to-find",
+  "title": "Nothing to find",
+  "story": [
+    "Every order is paid in its country's currency: euros in Portugal, Spain and France, pounds in Britain and krónur in Iceland.",
+    "A nightly check looks for orders from Iceland paid in euros, oldest first, ten at a time. There should be none. The orders are stored by date."
+  ],
+  "sql": "SELECT orders.order_id, orders.created_at, orders.amount\nFROM orders\nWHERE orders.country = 'IS'\n  AND orders.currency = 'EUR'\nORDER BY orders.created_at\nLIMIT 10",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "country = 'IS' AND currency = 'EUR'",
+      "storedOrder": "created_at",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "created_at", "type": "date", "stats": null },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 5,
+            "mostCommon": [
+              { "value": "PT", "frequency": 0.3 },
+              { "value": "ES", "frequency": 0.25 },
+              { "value": "FR", "frequency": 0.24 },
+              { "value": "GB", "frequency": 0.2 },
+              { "value": "IS", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.25001577
+          }
+        },
+        {
+          "name": "currency",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "EUR", "frequency": 0.79 },
+              { "value": "GBP", "frequency": 0.2 },
+              { "value": "ISK", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.66283816
+          }
+        },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_created_at_idx", "column": "created_at" },
+        { "name": "orders_country_idx", "column": "country" }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": { "table": "orders", "column": "created_at" },
+  "limit": 10,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 0,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_created_at_idx", "matched": 1000000 },
+          { "index": "orders_country_idx", "matched": 10000 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "stops": []
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_created_at_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Limit",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 10,
+      "estimatedCost": 38.35,
+      "children": [
+        {
+          "nodeType": "Index Scan",
+          "relation": "orders",
+          "index": "orders_created_at_idx",
+          "estimatedRows": 7900,
+          "estimatedCost": 29959.42,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 40000,
+    "optimizer": 1000000,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_country_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL multiplied the shares as if they were independent: 1% of the orders are from Iceland and 79% are in euros, so it expected 0.79% of a million, 7,900 orders. Walking orders_created_at_idx in date order, it expected the tenth after about 1,300 orders and planned to stop there.",
+    "But no order from Iceland is in euros. The walk never found a tenth row, or a first, so it never stopped: it read all 1,000,000 orders, at 1 an order because the table is stored by date.",
+    "Read the 10,000 Icelandic orders through orders_country_idx instead, 4 × 10,000 = 40,000, and sort what is left, which is nothing: the plan costs 40,000. A LIMIT saves work only once the plan has found its rows. A check that finds nothing reads everything, so start where there is least to read."
+  ]
+}

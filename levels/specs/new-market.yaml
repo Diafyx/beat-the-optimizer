@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1036
+tables:
+  - name: customers
+    rows: 100000
+    order: country
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+      - name: country
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: DE, weight: 30 }
+            - { value: ES, weight: 20 }
+            - { value: FR, weight: 25 }
+            - { value: GB, weight: 24 }
+            - { value: IS, weight: 1 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 1000000
+    order: order_id
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+afterAnalyze: []
+level:
+  id: new-market
+  title: New market
+  story:
+    - 'The shop has 100,000 customers in five countries and a million orders. Last week the customers table was reloaded, sorted by country.'
+    - "Marketing wants any ten orders from Icelandic customers, with the customer's name, for a case study."
+  select:
+    - { table: customers, column: name }
+    - { table: orders, column: order_id }
+    - { table: orders, column: amount }
+  filters:
+    - { table: customers, column: country, op: '=', value: IS }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  orderBy: null
+  limit: 10
+  locks: []
+  stats:
+    - { table: customers, column: country }
+  explanation:
+    - "PostgreSQL expected 1,000 Icelandic customers, exactly right, with 10,000 orders. Any ten will do, so it read the customers in the order they are stored and looked up each Icelander's orders through orders_customer_id_idx. It expected the first Icelander after about 100 customers."
+    - "But the customers are stored by country, and IS sorts last. The seq scan read the 99,000 others before the first Icelander, 99,001 customers, and that customer's orders gave the ten rows, 4 × (1 + 10) = 44, plus 10 for the result: 99,055 in all."
+    - 'Read the customers through customers_pkey instead, by customer_id, which has nothing to do with country. The Icelanders are spread out in that order, and the first is the 101st customer, 4 × 101 = 404, so the plan costs 458. The statistics show that country follows the stored order (a correlation of 1.00), but when PostgreSQL plans for a LIMIT, it assumes the matches are spread evenly anyway.'

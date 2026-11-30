@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1034
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+      - name: country
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: IS, weight: 0.3 }
+            - { value: NO, weight: 49.7 }
+            - { value: SE, weight: 50 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 1000000
+    order: currency
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: currency
+        type: text
+        values:
+          kind: follows
+          through: customer_id
+          column: country
+          map:
+            - { from: IS, to: ISK }
+            - { from: NO, to: NOK }
+            - { from: SE, to: SEK }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+afterAnalyze: []
+level:
+  id: hash-first
+  title: Hash first
+  story:
+    - "The shop sells in Iceland, Norway and Sweden, and every order is paid in its customer's currency. The orders are stored by currency."
+    - "Accounts wants any ten orders paid in krónur by Icelandic customers, with the customer's name."
+  select:
+    - { table: customers, column: name }
+    - { table: orders, column: order_id }
+  filters:
+    - { table: customers, column: country, op: '=', value: IS }
+    - { table: orders, column: currency, op: '=', value: ISK }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  orderBy: null
+  limit: 10
+  locks: []
+  stats:
+    - { table: customers, column: country }
+    - { table: orders, column: currency }
+  explanation:
+    - 'PostgreSQL multiplied the two filters as if they were independent: 0.3% of the customers are Icelandic, 150 of 50,000, and 0.3% of the orders are in krónur, 2,957, so it expected the join to return 9 rows, fewer than the limit. Stopping early looked no better than reading everything, so it chose the cheapest whole plan: hash the 150 Icelanders, then read the orders.'
+    - 'But every krónur order belongs to an Icelander: the join has 2,957 rows. A hash join reads all of its hashed table before it returns a row, so it read all 50,000 customers. The orders are stored by currency and ISK comes first, so the scan of orders stopped after 10: 10 + 50,000, then 10 + 150 for the join and 10 for the result, 50,180 in all.'
+    - "Look up each order's customer through customers_pkey instead, 4 × (10 + 10) = 80. That plan returns rows from the start and stops after the tenth: it costs 100. A hash join cannot return a row until it has read its whole hashed table, so under a LIMIT it pays for that table in full, however early the plan stops."
