@@ -4,9 +4,13 @@ import { planCost } from './cost.ts';
 import type { Level, Lock, Plan, Scan, Step, Table } from './level.ts';
 import { allowedByLocks, bestPlan, enumeratePlans, joinOrder } from './plans.ts';
 
-const example = JSON.parse(
-  readFileSync(new URL('../../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
-) as Level;
+const fixture = (name: string): Level =>
+  JSON.parse(
+    readFileSync(new URL(`../../tests/fixtures/${name}.json`, import.meta.url), 'utf8'),
+  ) as Level;
+const example = fixture('example-level');
+/** Four tables: sales joins customers, products and stores. */
+const star = fixture('star-level');
 
 const seq = (table: string): Scan => ({ table, access: 'seq' });
 const byIndex = (table: string, index: string): Scan => ({ table, access: 'index', index });
@@ -66,6 +70,22 @@ describe('enumeratePlans', () => {
     expect(enumeratePlans(chain)).toHaveLength(21 + 18 + 18 + 18);
   });
 
+  it('counts every plan of the four-table star, each once', () => {
+    // sales has 5 scans and an index on each join column; each other table
+    // has 2 scans, and its pkey is on its join column. Joining sales costs 3
+    // methods × 5 scans + 1 lookup = 16 choices, joining another 3 × 2 + 1 = 7.
+    // From sales: 6 orders × 5 × 7 × 7 × 7. From another: 6 orders × 2 × 16 × 7 × 7.
+    const plans = enumeratePlans(star);
+    expect(plans).toHaveLength(10_290 + 9_408);
+    expect(new Set(plans.map((p) => JSON.stringify(p))).size).toBe(plans.length);
+    const orders = new Set(plans.map((p) => joinOrder(p).join(' ')));
+    expect(orders.size).toBe(12);
+    // No cross products: sales, the only table joined to the others, comes first or second.
+    for (const order of orders) {
+      expect(order.split(' ').indexOf('sales')).toBeLessThanOrEqual(1);
+    }
+  });
+
   it('gives a single-table level its scans', () => {
     const level = { ...example, tables: [table('t', ['id'], ['id'])], joins: [] };
     expect(enumeratePlans(level)).toEqual([plan(seq('t')), plan(byIndex('t', 't_id_idx'))]);
@@ -82,6 +102,13 @@ describe('bestPlan', () => {
     expect(best.plan).toEqual(example.costs.bestPlan);
     expect(best.cost).toEqual(planCost(example, example.costs.bestPlan));
     expect(best.cost.total).toBe(3080);
+  });
+
+  it('finds the stored best plan of the four-table star', () => {
+    const best = bestPlan(star);
+    expect(best.plan).toEqual(star.costs.bestPlan);
+    expect(best.cost).toEqual(planCost(star, star.costs.bestPlan));
+    expect(best.cost.total).toBe(72_952);
   });
 
   it('keeps the first plan in enumeration order on a tie', () => {

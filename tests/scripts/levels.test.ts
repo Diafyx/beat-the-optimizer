@@ -22,7 +22,7 @@ describe('levelChecker', () => {
     level.tables.push(...structuredClone(level.tables), ...structuredClone(level.tables));
     expect(check(JSON.stringify(level))).toEqual([
       'schema: level must NOT have additional properties: difficulty',
-      'schema: level/tables must NOT have more than 3 items',
+      'schema: level/tables must NOT have more than 4 items',
       'schema: level/costs/best must be >= 0',
     ]);
   });

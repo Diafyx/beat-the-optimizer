@@ -3,9 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { planCost, type Operator, type SortReason } from './cost.ts';
 import type { ColumnRef, Level, Plan, Scan, Step, Table } from './level.ts';
 
-const example = JSON.parse(
-  readFileSync(new URL('../../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
-) as Level;
+const fixture = (name: string): Level =>
+  JSON.parse(
+    readFileSync(new URL(`../../tests/fixtures/${name}.json`, import.meta.url), 'utf8'),
+  ) as Level;
+const example = fixture('example-level');
+/** Four tables: sales joins customers, products and stores. */
+const star = fixture('star-level');
 
 /** items[index], failing the test if it is missing. */
 function at<T>(items: readonly T[], index: number): T {
@@ -266,6 +270,36 @@ describe('planCost: three tables', () => {
     const cost = planCost(chain, plan(seq('b'), loop(seq('a')), hash(seq('c'))));
     // ceilLog2(500) = 9
     expect(cost.operators.at(-1)).toEqual(sort('orderBy', { table: 'a', column: 'id' }, 500, 4500));
+  });
+});
+
+describe('planCost: four tables', () => {
+  it("scores PostgreSQL's plan of the star as its explanation says: 601,508", () => {
+    const cost = planCost(star, star.optimizer.plan);
+    expect(cost.operators.map(({ kind, rows, cost }) => [kind, rows, cost])).toEqual([
+      ['seqScan', 2, 50],
+      ['join', 40_000, 4 * (2 + 40_000)],
+      ['joinOutput', 40_000, 40_000],
+      ['join', 9_000, 4 * (40_000 + 40_000)],
+      ['joinOutput', 9_000, 9_000],
+      ['join', 450, 4 * (9_000 + 9_000)],
+      ['joinOutput', 450, 450],
+    ]);
+    expect(cost.total).toBe(601_508);
+  });
+
+  it('looks up the last table by the three outer tables as a set', () => {
+    // stores_pkey after customers, products and sales: 500 fetched.
+    const cost = planCost(
+      star,
+      plan(
+        seq('customers'),
+        inl('sales', 'sales_customer_id_idx'),
+        hash(seq('products')),
+        inl('stores', 'stores_pkey'),
+      ),
+    );
+    expect(cost.operators.at(-2)).toMatchObject({ kind: 'join', rows: 450, cost: 4 * (500 + 500) });
   });
 });
 

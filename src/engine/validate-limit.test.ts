@@ -5,9 +5,13 @@ import type { Level, Stop } from './level.ts';
 import { neededStops, stopKey } from './stops.ts';
 import { validateLevel } from './validate.ts';
 
-const refunds = JSON.parse(
-  readFileSync(new URL('../../tests/fixtures/limit-level.json', import.meta.url), 'utf8'),
-) as Level;
+const fixture = (name: string): Level =>
+  JSON.parse(
+    readFileSync(new URL(`../../tests/fixtures/${name}.json`, import.meta.url), 'utf8'),
+  ) as Level;
+const refunds = fixture('limit-level');
+/** Four tables: sales joins customers, products and stores. */
+const star = fixture('star-level');
 
 /** t0 stored by id, t1 stored by ref, joined on t0.id = t1.ref: every stream can merge. */
 const ordered: Dataset = {
@@ -342,6 +346,38 @@ describe('neededStops', () => {
         },
       ],
     });
+  });
+
+  it('finds each count of four tables by its exact set of tables', () => {
+    // Every count is different, and listed in reverse, so a set that holds
+    // the one looked for, or shares a table with it, comes before it:
+    // {customers, products, sales} before {customers, sales}, and
+    // {products, sales} before {customers, sales}.
+    const { joins, lookups } = star.cardinalities;
+    const level: Level = {
+      ...star,
+      format: 2,
+      limit: 10,
+      cardinalities: {
+        ...star.cardinalities,
+        joins: joins.map((entry, i) => ({ ...entry, rows: 100 + i })).reverse(),
+        lookups: lookups.map((entry, i) => ({ ...entry, fetched: 100 + i })).reverse(),
+      },
+    };
+    const same = (a: readonly string[], b: readonly string[]): boolean =>
+      [...a].sort().join() === [...b].sort().join();
+    const rows = (tables: readonly string[]): number | undefined =>
+      level.cardinalities.joins.find((entry) => same(entry.tables, tables))?.rows;
+    const fetched = (outer: readonly string[], index: string): number | undefined =>
+      level.cardinalities.lookups.find((entry) => entry.index === index && same(entry.outer, outer))
+        ?.fetched;
+
+    const steps = neededStops(level).flatMap((stop) => stop.steps);
+    expect(steps.some(({ outer }) => outer.length === 3)).toBe(true);
+    for (const { table, outer, indexes, most } of steps) {
+      expect(most.rows).toBe(rows([...outer, table]));
+      expect(most.fetched).toEqual(indexes.map((index) => fetched(outer, index)));
+    }
   });
 
   it('throws when the level lacks a count without the limit', () => {

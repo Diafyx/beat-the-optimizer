@@ -84,9 +84,19 @@ order.
 - **Join methods**: hash join, nested loop and merge join always; index nested
   loop when the new table has an index on its column of the joining predicate.
 
-A level has at most three tables, so the engine enumerates every plan and the
+A level has at most four tables, so the engine enumerates every plan and the
 best cost is exact. It is computed over the whole plan space, ignoring the
 level's locks.
+
+Each table a plan joins multiplies the plans by its choices: three join
+methods for each of its scans, plus an index nested loop for each index on its
+join column. Three-table levels have up to about 1,100 plans. The four-table
+example,
+[`tests/fixtures/star-level.json`](../tests/fixtures/star-level.json), where
+`sales` joins `customers`, `products` and `stores`, has 19,698: 12 join orders,
+with up to 16 ways to join `sales` and 7 to join each other table. The plan
+builder lists every plan when a level opens, so a test holds every level to
+50,000 plans or fewer (`src/levels.test.ts`).
 
 `enumeratePlans`, `allowedByLocks` and `bestPlan` in
 [`src/engine/plans.ts`](../src/engine/plans.ts) implement this section. On a
