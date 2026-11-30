@@ -21,19 +21,21 @@ function subsets(names: readonly string[], min: number): string[][] {
 }
 
 /**
- * A level with 1 to 3 tables joined in a tree, random statistics and
- * cardinalities for every set of tables, every index and every lookup.
+ * A level with 1 to 4 tables joined in a tree, random statistics and
+ * cardinalities for every set of tables, every index and every lookup. With
+ * four tables, each has at most one index, which keeps a level to about 8,000
+ * plans: these tests cost every one, and mutation testing runs them often.
  */
 const levelArbitrary: fc.Arbitrary<Level> = fc
-  .integer({ min: 1, max: 3 })
+  .integer({ min: 1, max: 4 })
   .chain((size) => {
-    const names = ['t0', 't1', 't2'].slice(0, size);
+    const names = ['t0', 't1', 't2', 't3'].slice(0, size);
     const table = (name: string) =>
       fc
         .record({
           rows: count,
           storedOrder: fc.constantFrom(null, ...COLUMNS),
-          indexed: fc.subarray([...COLUMNS]),
+          indexed: fc.subarray([...COLUMNS], { maxLength: size === 4 ? 1 : 2 }),
           filtered: count,
           matched: fc.tuple(count, count),
         })
@@ -67,8 +69,9 @@ const levelArbitrary: fc.Arbitrary<Level> = fc
       orderBy: fc.option(
         fc.record({ table: fc.constantFrom(...names), column: fc.constantFrom(...COLUMNS) }),
       ),
-      joinRows: fc.array(count, { minLength: 4, maxLength: 4 }),
-      fetched: fc.array(count, { minLength: 24, maxLength: 24 }),
+      // 11 sets of 2 to 4 tables; 15 sets of 1 to 4 tables × up to 8 indexes.
+      joinRows: fc.array(count, { minLength: 11, maxLength: 11 }),
+      fetched: fc.array(count, { minLength: 120, maxLength: 120 }),
     });
   })
   .map(({ tables, joins, orderBy, joinRows, fetched }) => {

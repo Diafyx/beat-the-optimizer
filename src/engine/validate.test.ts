@@ -5,9 +5,13 @@ import { bestPlan } from './plans.ts';
 import { planCost } from './cost.ts';
 import { connectedSets, validateLevel, type LevelError } from './validate.ts';
 
-const example = JSON.parse(
-  readFileSync(new URL('../../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
-) as Level;
+const fixture = (name: string): Level =>
+  JSON.parse(
+    readFileSync(new URL(`../../tests/fixtures/${name}.json`, import.meta.url), 'utf8'),
+  ) as Level;
+const example = fixture('example-level');
+/** Four tables: sales joins customers, products and stores. */
+const star = fixture('star-level');
 
 type Path = readonly (string | number)[];
 
@@ -117,6 +121,7 @@ describe('validateLevel', () => {
   it.each<[string, Level]>([
     ['the example level', example],
     ['a three-table chain', chain],
+    ['the four-table star', star],
     [
       'a level whose locks allow its optimizer plan',
       variant(
@@ -467,9 +472,60 @@ describe('validateLevel', () => {
   });
 });
 
+describe('validateLevel: four tables', () => {
+  it('needs the joins and lookups of every connected set, the four tables included', () => {
+    const { joins, lookups } = star.cardinalities;
+    const level = variant(
+      variant(star, ['cardinalities', 'joins'], joins.slice(0, -1)),
+      ['cardinalities', 'lookups'],
+      lookups.slice(0, -1),
+    );
+    expect(validateLevel(level)).toEqual([
+      error(4, 'cardinalities.joins is missing customers, products, sales, stores'),
+      error(4, 'cardinalities.lookups is missing customers_pkey after products, sales, stores'),
+    ]);
+  });
+
+  it('rejects predicates that close a cycle and leave a table out', () => {
+    const level = variant(star, ['joins', 2], {
+      left: { table: 'customers', column: 'customer_id' },
+      right: { table: 'products', column: 'product_id' },
+    });
+    expect(validateLevel(level)).toContainEqual(
+      error(3, 'The join predicates do not connect every table'),
+    );
+  });
+
+  it('rejects a plan that joins a table twice and leaves one out', () => {
+    const steps = star.costs.bestPlan.steps;
+    const level = variant(star, ['costs', 'bestPlan', 'steps'], [...steps.slice(0, 2), steps[1]]);
+    expect(validateLevel(level)).toEqual([
+      error(5, 'costs.bestPlan joins products twice'),
+      error(5, 'costs.bestPlan does not read stores'),
+    ]);
+  });
+});
+
 describe('connectedSets', () => {
   it('lists every connected set of tables, without the empty set', () => {
     const sets = connectedSets(chain).map((set) => set.join(' '));
     expect(sets).toEqual(['a', 'b', 'a b', 'c', 'b c', 'a b c']);
+  });
+
+  it('lists the 11 connected sets of the four-table star: sales with any of the others', () => {
+    const sets = connectedSets(star).map((set) => set.join(' '));
+    expect(sets).toEqual([
+      'customers',
+      'products',
+      'stores',
+      'sales',
+      'customers sales',
+      'products sales',
+      'customers products sales',
+      'stores sales',
+      'customers stores sales',
+      'products stores sales',
+      'customers products stores sales',
+    ]);
   });
 });

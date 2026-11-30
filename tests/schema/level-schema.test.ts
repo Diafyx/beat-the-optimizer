@@ -34,6 +34,7 @@ function variant(path: Path, value: unknown): unknown {
 const tables = (example as { tables: unknown[] }).tables;
 const authors = ['tables', 0];
 const plan = ['costs', 'bestPlan'];
+const step = (example as { costs: { bestPlan: { steps: unknown[] } } }).costs.bestPlan.steps[0];
 
 describe('schema/level.schema.json', () => {
   it('is a draft 2020-12 schema', () => {
@@ -42,6 +43,11 @@ describe('schema/level.schema.json', () => {
 
   it('accepts the hand-written example level', () => {
     expect(validate(example), JSON.stringify(validate.errors, null, 2)).toBe(true);
+  });
+
+  it('accepts the hand-written example with four tables', () => {
+    const star: unknown = JSON.parse(readFileSync('tests/fixtures/star-level.json', 'utf8'));
+    expect(validate(star), JSON.stringify(validate.errors, null, 2)).toBe(true);
   });
 
   it('uses only plain JSON: the example survives a round trip unchanged', () => {
@@ -54,7 +60,7 @@ describe('schema/level.schema.json', () => {
     ['an unknown field', ['difficulty'], 'hard'],
     ['an id that is not a slug', ['id'], 'Example Level'],
     ['an empty story', ['story'], []],
-    ['four tables', ['tables'], [...tables, ...tables]],
+    ['five tables', ['tables'], [...tables, ...tables, ...tables.slice(0, 1)]],
     ['a negative row count', [...authors, 'rows'], -1],
     ['a fractional row count', [...authors, 'rows'], 1.5],
     ['a cost above 2^53 - 1', ['costs', 'best'], 2 ** 53],
@@ -67,6 +73,7 @@ describe('schema/level.schema.json', () => {
       { table: 'books', access: 'seq' },
     ],
     ['an unknown join method', [...plan, 'steps', 0, 'join'], 'sortMerge'],
+    ['a plan of four steps', [...plan, 'steps'], Array.from({ length: 4 }, () => step)],
     ['an unknown lock', ['locks'], [{ kind: 'sort' }]],
     ['a join cardinality for one table', ['cardinalities', 'joins', 0, 'tables'], ['authors']],
     ['a PostgreSQL version that is not major.minor', ['optimizer', 'postgres'], '18'],

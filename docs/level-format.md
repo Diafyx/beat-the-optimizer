@@ -6,7 +6,9 @@ shows it. This page describes formats 1 and 2. Format 2 is format 1 plus a
 `LIMIT` ([Queries with LIMIT](#queries-with-limit)). The JSON Schema is
 [`schema/level.schema.json`](../schema/level.schema.json) (draft 2020-12), and
 [`tests/fixtures/example-level.json`](../tests/fixtures/example-level.json) is
-a hand-written example. The cost model that uses these numbers is in
+a hand-written example, and
+[`tests/fixtures/star-level.json`](../tests/fixtures/star-level.json) is one
+with four tables. The cost model that uses these numbers is in
 [cost-model.md](cost-model.md).
 
 ## Portability
@@ -49,7 +51,7 @@ reads it.
 | `title`         | string                     | Shown as the level's name                                          |
 | `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                   |
 | `sql`           | string                     | The query, as shown to the player                                  |
-| `tables`        | array of 1 to 3 tables     | The tables the query reads, in the order the app lists them        |
+| `tables`        | array of 1 to 4 tables     | The tables the query reads, in the order the app lists them        |
 | `joins`         | array of join predicates   | Equality predicates between tables; empty for one table            |
 | `orderBy`       | column reference or `null` | The query's `ORDER BY` column, ascending                           |
 | `limit`         | integer, 1 or more         | Format 2 only: the query's `LIMIT`                                 |
@@ -248,8 +250,8 @@ in `levels/` (or on the files given, as in
 2. Every table, column and index reference resolves, and every index's column
    exists.
 3. The join predicates form a tree that connects every table: one table needs
-   none, two need one, three need two. So each step joins exactly one
-   predicate, and there are no cross products.
+   none, two need one, three need two and four need three. So each step joins
+   exactly one predicate, and there are no cross products.
 4. `cardinalities` is complete: a `scans` entry for every table, with every
    index; a `joins` entry for every connected set of two or more tables; a
    `lookups` entry for every connected set of tables and every index on the

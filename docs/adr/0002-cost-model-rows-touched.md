@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-11-18
+- Amended: 2026-11-30. A level has up to four tables, not three. Enumerating
+  every plan of four tables is still fast enough for the browser, and with
+  three joins PostgreSQL's estimate errors multiply further (#142).
 
 ## Context
 
@@ -40,7 +43,7 @@ to a random place, while a scan reads in order.
 - Row counts are the **true** row counts from the synthetic data, not
   estimates. The optimizer is misled by its estimates; the score is not.
 - The plan space is left-deep join trees without cross products, with at most
-  three tables per level. The engine enumerates every plan, so the best plan is
+  four tables per level. The engine enumerates every plan, so the best plan is
   exact.
 - The best possible cost is computed over the **whole** plan space, even when a
   level locks some choices for the player. Validation rejects a level whose

@@ -1,7 +1,7 @@
 /**
  * The plan space from docs/cost-model.md: every left-deep join order without
  * cross products, every access path and every join method. A level has at
- * most three tables, so enumerating it is cheap and the best plan is exact.
+ * most four tables, so enumerating it is cheap and the best plan is exact.
  */
 import { joinPredicate, planCost, type PlanCost } from './cost.ts';
 import type { Level, Lock, Plan, Scan, ScoredTable, Scoring, Step } from './level.ts';

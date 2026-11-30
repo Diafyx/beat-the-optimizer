@@ -1,6 +1,6 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Level } from './engine/index.ts';
+import { enumeratePlans, type Level } from './engine/index.ts';
 import { LEVEL_FILES, LEVEL_IDS, loadLevel } from './levels.ts';
 
 describe('levels', () => {
@@ -16,6 +16,16 @@ describe('levels', () => {
   it('loads each level, whose id is its file name', async () => {
     for (const id of LEVEL_IDS) {
       expect((await loadLevel(id))?.id).toBe(id);
+    }
+  });
+
+  // The plan builder lists every plan when a level opens (src/ui/plan-choices.ts).
+  // The four-table star example has 19,698.
+  it('keeps every level within 50,000 plans, so the plan builder opens quickly', () => {
+    const files = [...LEVEL_IDS.map((id) => `levels/${id}.json`), 'tests/fixtures/star-level.json'];
+    for (const file of files) {
+      const level = JSON.parse(readFileSync(file, 'utf8')) as Level;
+      expect(enumeratePlans(level).length, file).toBeLessThanOrEqual(50_000);
     }
   });
 
