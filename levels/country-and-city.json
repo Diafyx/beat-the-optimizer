@@ -1,0 +1,273 @@
+{
+  "format": 1,
+  "id": "country-and-city",
+  "title": "Country and city",
+  "story": [
+    "Warehouse 1 wants the failed deliveries of its drivers. A driver belongs to the warehouse in their country and city.",
+    "There are 20 warehouses, one in each of 20 cities, each city in its own country, and 2,000 drivers. Warehouse 1 is in Reykjavik, the biggest hub. A million deliveries are stored in no particular order, and 3 in 1,000 fail."
+  ],
+  "sql": "SELECT drivers.driver_id, deliveries.delivery_id\nFROM warehouses\nJOIN drivers ON drivers.country = warehouses.country AND drivers.city = warehouses.city\nJOIN deliveries ON deliveries.driver_id = drivers.driver_id\nWHERE warehouses.warehouse_id = 1\n  AND deliveries.status = 'failed'",
+  "tables": [
+    {
+      "name": "warehouses",
+      "rows": 20,
+      "filter": "warehouse_id = 1",
+      "storedOrder": "warehouse_id",
+      "columns": [
+        { "name": "warehouse_id", "type": "integer", "stats": null },
+        { "name": "city", "type": "text", "stats": null },
+        { "name": "country", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "warehouses_pkey", "column": "warehouse_id" }]
+    },
+    {
+      "name": "drivers",
+      "rows": 2000,
+      "filter": null,
+      "storedOrder": "driver_id",
+      "columns": [
+        { "name": "driver_id", "type": "integer", "stats": null },
+        {
+          "name": "city",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 20,
+            "mostCommon": [
+              { "value": "Reykjavik", "frequency": 0.3 },
+              { "value": "Berlin", "frequency": 0.037 },
+              { "value": "Copenhagen", "frequency": 0.037 },
+              { "value": "Dublin", "frequency": 0.037 },
+              { "value": "Helsinki", "frequency": 0.037 },
+              { "value": "Lisbon", "frequency": 0.037 },
+              { "value": "Madrid", "frequency": 0.037 },
+              { "value": "Oslo", "frequency": 0.037 },
+              { "value": "Paris", "frequency": 0.037 },
+              { "value": "Riga", "frequency": 0.037 },
+              { "value": "Stockholm", "frequency": 0.037 },
+              { "value": "Tallinn", "frequency": 0.037 },
+              { "value": "Vienna", "frequency": 0.037 },
+              { "value": "Vilnius", "frequency": 0.037 },
+              { "value": "Athens", "frequency": 0.0365 },
+              { "value": "Bern", "frequency": 0.0365 },
+              { "value": "Brussels", "frequency": 0.0365 },
+              { "value": "Prague", "frequency": 0.0365 },
+              { "value": "Rome", "frequency": 0.0365 },
+              { "value": "Warsaw", "frequency": 0.0365 }
+            ],
+            "histogram": [],
+            "correlation": 0.13811499
+          }
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 20,
+            "mostCommon": [
+              { "value": "IS", "frequency": 0.3 },
+              { "value": "AT", "frequency": 0.037 },
+              { "value": "DE", "frequency": 0.037 },
+              { "value": "DK", "frequency": 0.037 },
+              { "value": "EE", "frequency": 0.037 },
+              { "value": "ES", "frequency": 0.037 },
+              { "value": "FI", "frequency": 0.037 },
+              { "value": "FR", "frequency": 0.037 },
+              { "value": "IE", "frequency": 0.037 },
+              { "value": "LT", "frequency": 0.037 },
+              { "value": "LV", "frequency": 0.037 },
+              { "value": "NO", "frequency": 0.037 },
+              { "value": "PT", "frequency": 0.037 },
+              { "value": "SE", "frequency": 0.037 },
+              { "value": "BE", "frequency": 0.0365 },
+              { "value": "CH", "frequency": 0.0365 },
+              { "value": "CZ", "frequency": 0.0365 },
+              { "value": "GR", "frequency": 0.0365 },
+              { "value": "IT", "frequency": 0.0365 },
+              { "value": "PL", "frequency": 0.0365 }
+            ],
+            "histogram": [],
+            "correlation": 0.12081773
+          }
+        }
+      ],
+      "indexes": [{ "name": "drivers_pkey", "column": "driver_id" }]
+    },
+    {
+      "name": "deliveries",
+      "rows": 1000000,
+      "filter": "status = 'failed'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "delivery_id", "type": "integer", "stats": null },
+        { "name": "driver_id", "type": "integer", "stats": null },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              { "value": "delivered", "frequency": 0.997 },
+              { "value": "failed", "frequency": 0.003 }
+            ],
+            "histogram": [],
+            "correlation": 0.99419504
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "deliveries_pkey", "column": "delivery_id" },
+        { "name": "deliveries_driver_id_idx", "column": "driver_id" },
+        { "name": "deliveries_status_idx", "column": "status" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "warehouses", "column": "country" },
+      "right": { "table": "drivers", "column": "country" }
+    },
+    {
+      "left": { "table": "warehouses", "column": "city" },
+      "right": { "table": "drivers", "column": "city" }
+    },
+    {
+      "left": { "table": "drivers", "column": "driver_id" },
+      "right": { "table": "deliveries", "column": "driver_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "warehouses",
+        "filtered": 1,
+        "indexes": [{ "index": "warehouses_pkey", "matched": 1 }]
+      },
+      {
+        "table": "drivers",
+        "filtered": 2000,
+        "indexes": [{ "index": "drivers_pkey", "matched": 2000 }]
+      },
+      {
+        "table": "deliveries",
+        "filtered": 3000,
+        "indexes": [
+          { "index": "deliveries_pkey", "matched": 1000000 },
+          { "index": "deliveries_driver_id_idx", "matched": 1000000 },
+          { "index": "deliveries_status_idx", "matched": 3000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["warehouses", "drivers"], "rows": 600 },
+      { "tables": ["drivers", "deliveries"], "rows": 3000 },
+      { "tables": ["warehouses", "drivers", "deliveries"], "rows": 884 }
+    ],
+    "lookups": [
+      { "outer": ["drivers"], "index": "deliveries_driver_id_idx", "fetched": 1000000 },
+      {
+        "outer": ["warehouses", "drivers"],
+        "index": "deliveries_driver_id_idx",
+        "fetched": 300138
+      },
+      { "outer": ["deliveries"], "index": "drivers_pkey", "fetched": 3000 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "drivers", "access": "seq" },
+      "steps": [
+        { "join": "hash", "scan": { "table": "warehouses", "access": "seq" } },
+        { "join": "indexNestedLoop", "table": "deliveries", "index": "deliveries_driver_id_idx" }
+      ]
+    },
+    "explain": {
+      "nodeType": "Nested Loop",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 8,
+      "estimatedCost": 168.78,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 5,
+          "estimatedCost": 43.83,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "drivers",
+              "index": null,
+              "estimatedRows": 2000,
+              "estimatedCost": 32,
+              "children": []
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 1,
+              "estimatedCost": 1.25,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "warehouses",
+                  "index": null,
+                  "estimatedRows": 1,
+                  "estimatedCost": 1.25,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "nodeType": "Index Scan",
+          "relation": "deliveries",
+          "index": "deliveries_driver_id_idx",
+          "estimatedRows": 2,
+          "estimatedCost": 24.97,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 21085,
+    "optimizer": 1208457,
+    "bestPlan": {
+      "first": { "table": "warehouses", "access": "index", "index": "warehouses_pkey" },
+      "steps": [
+        { "join": "nestedLoop", "scan": { "table": "drivers", "access": "seq" } },
+        {
+          "join": "hash",
+          "scan": { "table": "deliveries", "access": "index", "index": "deliveries_status_idx" }
+        }
+      ]
+    }
+  },
+  "explanation": [
+    "PostgreSQL read the 2,000 drivers, 2,000, and the 20 warehouses for warehouse 1, 20, and hashed them, 2,000 + 1 = 2,001, which gave the 600 drivers in Reykjavik. Then it looked up each driver's deliveries through deliveries_driver_id_idx, 4 × (600 + 300,138) = 1,202,952, and kept the 884 that failed. With 600 and 884 rows from the joins, the plan costs 1,208,457.",
+    "The drivers join their warehouse on two columns, country and city. PostgreSQL's statistics say there are 20 of each, and it multiplied the two as if they were independent: 1 in 20 times 1 in 20, or 5 of the 2,000 drivers, and 8 failed deliveries. For so few, looking up each driver's deliveries seemed cheapest. But the city decides the country, so the country check removed no one: 600 drivers matched, with 300,138 deliveries.",
+    "Find warehouse 1 through warehouses_pkey, 1, read the drivers once in a nested loop, 2,000 + 1 × 2,000, and hash the 600 with the 3,000 failed deliveries from deliveries_status_idx, 4 × 3,000 = 12,000 and 600 + 3,000. With 600 and 884 rows from the joins, the plan costs 21,085. PostgreSQL keeps statistics for each column on its own, and extended statistics do not cover join conditions, so a join on two columns that depend on each other is underestimated. Joining on one key, such as a warehouse_id on each driver, avoids it."
+  ]
+}

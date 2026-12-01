@@ -1,0 +1,295 @@
+{
+  "format": 1,
+  "id": "from-the-far-end",
+  "title": "From the far end",
+  "story": [
+    "Icelandic support answers claims in Icelandic. It wants the claims for lost parcels from customers in Iceland who speak Icelandic.",
+    "There are 50,000 customers, half a million orders, each with one parcel, and 100,000 claims. One claim in 200 is for a lost parcel."
+  ],
+  "sql": "SELECT customers.customer_id, claims.claim_id\nFROM customers\nJOIN orders ON orders.customer_id = customers.customer_id\nJOIN parcels ON parcels.order_id = orders.order_id\nJOIN claims ON claims.parcel_id = parcels.parcel_id\nWHERE customers.country = 'IS'\n  AND customers.language = 'is'\n  AND claims.reason = 'lost'",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": "country = 'IS' AND language = 'is'",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "NO", "frequency": 0.495 },
+              { "value": "SE", "frequency": 0.495 },
+              { "value": "IS", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.4901153
+          }
+        },
+        {
+          "name": "language",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "nb", "frequency": 0.495 },
+              { "value": "sv", "frequency": 0.495 },
+              { "value": "is", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.4901153
+          }
+        }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "orders",
+      "rows": 500000,
+      "filter": null,
+      "storedOrder": "order_id",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_customer_id_idx", "column": "customer_id" }
+      ]
+    },
+    {
+      "name": "parcels",
+      "rows": 500000,
+      "filter": null,
+      "storedOrder": "parcel_id",
+      "columns": [
+        { "name": "parcel_id", "type": "integer", "stats": null },
+        { "name": "order_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "parcels_pkey", "column": "parcel_id" },
+        { "name": "parcels_order_id_idx", "column": "order_id" }
+      ]
+    },
+    {
+      "name": "claims",
+      "rows": 100000,
+      "filter": "reason = 'lost'",
+      "storedOrder": "claim_id",
+      "columns": [
+        { "name": "claim_id", "type": "integer", "stats": null },
+        { "name": "parcel_id", "type": "integer", "stats": null },
+        {
+          "name": "reason",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "late", "frequency": 0.595 },
+              { "value": "damaged", "frequency": 0.4 },
+              { "value": "lost", "frequency": 0.005 }
+            ],
+            "histogram": [],
+            "correlation": 0.5166351
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "claims_pkey", "column": "claim_id" },
+        { "name": "claims_parcel_id_idx", "column": "parcel_id" },
+        { "name": "claims_reason_idx", "column": "reason" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    },
+    {
+      "left": { "table": "orders", "column": "order_id" },
+      "right": { "table": "parcels", "column": "order_id" }
+    },
+    {
+      "left": { "table": "parcels", "column": "parcel_id" },
+      "right": { "table": "claims", "column": "parcel_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 500,
+        "indexes": [{ "index": "customers_pkey", "matched": 50000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 500000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 500000 },
+          { "index": "orders_customer_id_idx", "matched": 500000 }
+        ]
+      },
+      {
+        "table": "parcels",
+        "filtered": 500000,
+        "indexes": [
+          { "index": "parcels_pkey", "matched": 500000 },
+          { "index": "parcels_order_id_idx", "matched": 500000 }
+        ]
+      },
+      {
+        "table": "claims",
+        "filtered": 500,
+        "indexes": [
+          { "index": "claims_pkey", "matched": 100000 },
+          { "index": "claims_parcel_id_idx", "matched": 100000 },
+          { "index": "claims_reason_idx", "matched": 500 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["customers", "orders"], "rows": 5077 },
+      { "tables": ["orders", "parcels"], "rows": 500000 },
+      { "tables": ["customers", "orders", "parcels"], "rows": 5013 },
+      { "tables": ["parcels", "claims"], "rows": 500 },
+      { "tables": ["orders", "parcels", "claims"], "rows": 500 },
+      { "tables": ["customers", "orders", "parcels", "claims"], "rows": 4 }
+    ],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 5077 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 500000 },
+      { "outer": ["orders"], "index": "parcels_order_id_idx", "fetched": 500000 },
+      { "outer": ["customers", "orders"], "index": "parcels_order_id_idx", "fetched": 5013 },
+      { "outer": ["parcels"], "index": "orders_pkey", "fetched": 500000 },
+      { "outer": ["parcels"], "index": "claims_parcel_id_idx", "fetched": 100000 },
+      { "outer": ["orders", "parcels"], "index": "customers_pkey", "fetched": 500000 },
+      { "outer": ["orders", "parcels"], "index": "claims_parcel_id_idx", "fetched": 100000 },
+      {
+        "outer": ["customers", "orders", "parcels"],
+        "index": "claims_parcel_id_idx",
+        "fetched": 929
+      },
+      { "outer": ["claims"], "index": "parcels_pkey", "fetched": 500 },
+      { "outer": ["parcels", "claims"], "index": "orders_pkey", "fetched": 500 },
+      { "outer": ["orders", "parcels", "claims"], "index": "customers_pkey", "fetched": 500 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" },
+        { "join": "indexNestedLoop", "table": "parcels", "index": "parcels_order_id_idx" },
+        { "join": "indexNestedLoop", "table": "claims", "index": "claims_parcel_id_idx" }
+      ]
+    },
+    "explain": {
+      "nodeType": "Nested Loop",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 1,
+      "estimatedCost": 1293.35,
+      "children": [
+        {
+          "nodeType": "Nested Loop",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 50,
+          "estimatedCost": 1276.9,
+          "children": [
+            {
+              "nodeType": "Nested Loop",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50,
+              "estimatedCost": 1251.64,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 5,
+                  "estimatedCost": 1038,
+                  "children": []
+                },
+                {
+                  "nodeType": "Bitmap Heap Scan",
+                  "relation": "orders",
+                  "index": null,
+                  "estimatedRows": 10,
+                  "estimatedCost": 42.63,
+                  "children": [
+                    {
+                      "nodeType": "Bitmap Index Scan",
+                      "relation": null,
+                      "index": "orders_customer_id_idx",
+                      "estimatedRows": 10,
+                      "estimatedCost": 4.5,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "nodeType": "Index Scan",
+              "relation": "parcels",
+              "index": "parcels_order_id_idx",
+              "estimatedRows": 2,
+              "estimatedCost": 0.49,
+              "children": []
+            }
+          ]
+        },
+        {
+          "nodeType": "Index Scan",
+          "relation": "claims",
+          "index": "claims_parcel_id_idx",
+          "estimatedRows": 1,
+          "estimatedCost": 0.32,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 15004,
+    "optimizer": 146530,
+    "bestPlan": {
+      "first": { "table": "claims", "access": "index", "index": "claims_reason_idx" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "parcels", "index": "parcels_pkey" },
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_pkey" },
+        { "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }
+      ]
+    }
+  },
+  "explanation": [
+    "PostgreSQL started from the customers. It read all 50,000 to find the ones in Iceland, 50,000, and looked up their orders through orders_customer_id_idx, 4 × (500 + 5,077) = 22,308, the orders' parcels through parcels_order_id_idx, 4 × (5,077 + 5,013) = 40,360, and the parcels' claims through claims_parcel_id_idx, 4 × (5,013 + 929) = 23,768. With 5,077, 5,013 and 4 rows from the joins, the plan costs 146,530.",
+    "Its statistics say 1% of the customers live in Iceland and 1% speak Icelandic. It multiplied the two as if they were independent and expected 5 customers, 50 orders and 1 claim, so starting there looked almost free. But everyone in Iceland speaks Icelandic, and no one else does: there are 500 such customers, a hundred times more, and every lookup after them was a hundred times more too.",
+    "Start from the other end. claims_reason_idx finds the 500 claims for lost parcels, 4 × 500 = 2,000. Look up their parcels through parcels_pkey, 4 × (500 + 500) = 4,000, their orders through orders_pkey, 4,000, and their customers through customers_pkey, 4,000. With 500, 500 and 4 rows from the joins, the plan costs 15,004. In a chain of joins, start from the end with the fewest rows. PostgreSQL starts from the end it believes is smallest, so one bad estimate at one end turns the whole plan around."
+  ]
+}

@@ -80,7 +80,8 @@ level:
   id: from-the-far-end
   title: From the far end
   story:
-    - 'Trial.'
+    - 'Icelandic support answers claims in Icelandic. It wants the claims for lost parcels from customers in Iceland who speak Icelandic.'
+    - 'There are 50,000 customers, half a million orders, each with one parcel, and 100,000 claims. One claim in 200 is for a lost parcel.'
   select:
     - { table: customers, column: customer_id }
     - { table: claims, column: claim_id }
@@ -102,4 +103,6 @@ level:
     - { table: customers, column: language }
     - { table: claims, column: reason }
   explanation:
-    - 'Trial.'
+    - "PostgreSQL started from the customers. It read all 50,000 to find the ones in Iceland, 50,000, and looked up their orders through orders_customer_id_idx, 4 × (500 + 5,077) = 22,308, the orders' parcels through parcels_order_id_idx, 4 × (5,077 + 5,013) = 40,360, and the parcels' claims through claims_parcel_id_idx, 4 × (5,013 + 929) = 23,768. With 5,077, 5,013 and 4 rows from the joins, the plan costs 146,530."
+    - 'Its statistics say 1% of the customers live in Iceland and 1% speak Icelandic. It multiplied the two as if they were independent and expected 5 customers, 50 orders and 1 claim, so starting there looked almost free. But everyone in Iceland speaks Icelandic, and no one else does: there are 500 such customers, a hundred times more, and every lookup after them was a hundred times more too.'
+    - 'Start from the other end. claims_reason_idx finds the 500 claims for lost parcels, 4 × 500 = 2,000. Look up their parcels through parcels_pkey, 4 × (500 + 500) = 4,000, their orders through orders_pkey, 4,000, and their customers through customers_pkey, 4,000. With 500, 500 and 4 rows from the joins, the plan costs 15,004. In a chain of joins, start from the end with the fewest rows. PostgreSQL starts from the end it believes is smallest, so one bad estimate at one end turns the whole plan around.'

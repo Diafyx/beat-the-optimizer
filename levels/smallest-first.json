@@ -1,0 +1,281 @@
+{
+  "format": 1,
+  "id": "smallest-first",
+  "title": "Smallest first",
+  "story": [
+    "Last night the chain closed all its stores but five. Head office wants the book sales of the five still open, with the customers who bought them.",
+    "There are a million sales, stored in no particular order, from 50,000 customers, 10,000 products and 500 stores. One product in five is a book."
+  ],
+  "sql": "SELECT customers.name, sales.sale_id\nFROM customers\nJOIN sales ON sales.customer_id = customers.customer_id\nJOIN products ON products.product_id = sales.product_id\nJOIN stores ON stores.store_id = sales.store_id\nWHERE stores.status = 'open'\n  AND products.category = 'books'",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "products",
+      "rows": 10000,
+      "filter": "category = 'books'",
+      "storedOrder": "product_id",
+      "columns": [
+        { "name": "product_id", "type": "integer", "stats": null },
+        {
+          "name": "category",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "toys", "frequency": 0.5 },
+              { "value": "games", "frequency": 0.3 },
+              { "value": "books", "frequency": 0.2 }
+            ],
+            "histogram": [],
+            "correlation": 0.36545002
+          }
+        }
+      ],
+      "indexes": [{ "name": "products_pkey", "column": "product_id" }]
+    },
+    {
+      "name": "stores",
+      "rows": 500,
+      "filter": "status = 'open'",
+      "storedOrder": "store_id",
+      "columns": [
+        { "name": "store_id", "type": "integer", "stats": null },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 1,
+            "mostCommon": [{ "value": "open", "frequency": 1 }],
+            "histogram": [],
+            "correlation": 1
+          }
+        }
+      ],
+      "indexes": [{ "name": "stores_pkey", "column": "store_id" }]
+    },
+    {
+      "name": "sales",
+      "rows": 1000000,
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        { "name": "sale_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "product_id", "type": "integer", "stats": null },
+        { "name": "store_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "sales_pkey", "column": "sale_id" },
+        { "name": "sales_customer_id_idx", "column": "customer_id" },
+        { "name": "sales_product_id_idx", "column": "product_id" },
+        { "name": "sales_store_id_idx", "column": "store_id" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "sales", "column": "customer_id" }
+    },
+    {
+      "left": { "table": "products", "column": "product_id" },
+      "right": { "table": "sales", "column": "product_id" }
+    },
+    {
+      "left": { "table": "stores", "column": "store_id" },
+      "right": { "table": "sales", "column": "store_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 50000,
+        "indexes": [{ "index": "customers_pkey", "matched": 50000 }]
+      },
+      {
+        "table": "products",
+        "filtered": 2000,
+        "indexes": [{ "index": "products_pkey", "matched": 10000 }]
+      },
+      { "table": "stores", "filtered": 5, "indexes": [{ "index": "stores_pkey", "matched": 500 }] },
+      {
+        "table": "sales",
+        "filtered": 1000000,
+        "indexes": [
+          { "index": "sales_pkey", "matched": 1000000 },
+          { "index": "sales_customer_id_idx", "matched": 1000000 },
+          { "index": "sales_product_id_idx", "matched": 1000000 },
+          { "index": "sales_store_id_idx", "matched": 1000000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["customers", "sales"], "rows": 1000000 },
+      { "tables": ["products", "sales"], "rows": 199518 },
+      { "tables": ["customers", "products", "sales"], "rows": 199518 },
+      { "tables": ["stores", "sales"], "rows": 10102 },
+      { "tables": ["customers", "stores", "sales"], "rows": 10102 },
+      { "tables": ["products", "stores", "sales"], "rows": 1982 },
+      { "tables": ["customers", "products", "stores", "sales"], "rows": 1982 }
+    ],
+    "lookups": [
+      { "outer": ["customers"], "index": "sales_customer_id_idx", "fetched": 1000000 },
+      { "outer": ["products"], "index": "sales_product_id_idx", "fetched": 199518 },
+      { "outer": ["stores"], "index": "sales_store_id_idx", "fetched": 10102 },
+      { "outer": ["sales"], "index": "customers_pkey", "fetched": 1000000 },
+      { "outer": ["sales"], "index": "products_pkey", "fetched": 1000000 },
+      { "outer": ["sales"], "index": "stores_pkey", "fetched": 1000000 },
+      { "outer": ["customers", "sales"], "index": "products_pkey", "fetched": 1000000 },
+      { "outer": ["customers", "sales"], "index": "stores_pkey", "fetched": 1000000 },
+      { "outer": ["products", "sales"], "index": "customers_pkey", "fetched": 199518 },
+      { "outer": ["products", "sales"], "index": "stores_pkey", "fetched": 199518 },
+      { "outer": ["customers", "products", "sales"], "index": "stores_pkey", "fetched": 199518 },
+      { "outer": ["stores", "sales"], "index": "customers_pkey", "fetched": 10102 },
+      { "outer": ["stores", "sales"], "index": "products_pkey", "fetched": 10102 },
+      { "outer": ["customers", "stores", "sales"], "index": "products_pkey", "fetched": 10102 },
+      { "outer": ["products", "stores", "sales"], "index": "customers_pkey", "fetched": 1982 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "sales", "access": "seq" },
+      "steps": [
+        { "join": "hash", "scan": { "table": "products", "access": "seq" } },
+        { "join": "hash", "scan": { "table": "customers", "access": "seq" } },
+        { "join": "hash", "scan": { "table": "stores", "access": "seq" } }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 200000,
+      "estimatedCost": 20856.38,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 200000,
+          "estimatedCost": 20298.16,
+          "children": [
+            {
+              "nodeType": "Hash Join",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 200000,
+              "estimatedCost": 18280.11,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "sales",
+                  "index": null,
+                  "estimatedRows": 1000000,
+                  "estimatedCost": 15408,
+                  "children": []
+                },
+                {
+                  "nodeType": "Hash",
+                  "relation": null,
+                  "index": null,
+                  "estimatedRows": 2000,
+                  "estimatedCost": 221,
+                  "children": [
+                    {
+                      "nodeType": "Seq Scan",
+                      "relation": "products",
+                      "index": null,
+                      "estimatedRows": 2000,
+                      "estimatedCost": 221,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50000,
+              "estimatedCost": 868,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 50000,
+                  "estimatedCost": 868,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 1000,
+          "estimatedCost": 18.5,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "stores",
+              "index": null,
+              "estimatedRows": 1000,
+              "estimatedCost": 18.5,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 92952,
+    "optimizer": 2912559,
+    "bestPlan": {
+      "first": { "table": "stores", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "sales", "index": "sales_store_id_idx" },
+        { "join": "hash", "scan": { "table": "products", "access": "seq" } },
+        { "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }
+      ]
+    }
+  },
+  "explanation": [
+    "PostgreSQL read all 1,000,000 sales, 1,000,000, and the 10,000 products for the 2,000 books, 10,000, and hashed them, 1,000,000 + 2,000 = 1,002,000, which gave 199,518 rows. It hashed those with all 50,000 customers, 50,000 + 249,518, and the result with the 5 open stores, 500 + 199,523. With 199,518, 199,518 and 1,982 rows from the joins, the plan costs 2,912,559.",
+    "Its statistics were taken before the stores closed, when every store was open. So it expected the filter on stores to keep all of them, and the plan to return 200,000 rows. For that many, reading every sale once was the cheapest start. It even expected 1,000 open stores: the update left the 495 old rows on disk next to the new ones until vacuum removes them, and PostgreSQL scales its row count to the size of the table on disk.",
+    "Start from the 5 open stores instead: read the 500 stores, 500, and look up their sales through sales_store_id_idx, 4 × (5 + 10,102) = 40,428. Hash those 10,102 sales with the 2,000 books, 10,000 + 12,102, and look up the buyers through customers_pkey, 4 × (1,982 + 1,982) = 15,856. With 10,102, 1,982 and 1,982 rows from the joins, the plan costs 92,952. In a star, start from the smallest filtered table and reach the big table through its index, so every join after it works on few rows."
+  ]
+}

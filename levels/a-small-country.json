@@ -1,0 +1,289 @@
+{
+  "format": 1,
+  "id": "a-small-country",
+  "title": "A small country",
+  "story": [
+    "Marketing wants every parcel sent to customers in Iceland.",
+    "The shop sells in 20 countries. Iceland is the smallest: 100 of its 50,000 customers. There are a million orders, each with one parcel."
+  ],
+  "sql": "SELECT customers.customer_id, parcels.parcel_id\nFROM countries\nJOIN customers ON customers.country_id = countries.country_id\nJOIN orders ON orders.customer_id = customers.customer_id\nJOIN parcels ON parcels.order_id = orders.order_id\nWHERE countries.name = 'Iceland'",
+  "tables": [
+    {
+      "name": "countries",
+      "rows": 20,
+      "filter": "name = 'Iceland'",
+      "storedOrder": "country_id",
+      "columns": [
+        { "name": "country_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "countries_pkey", "column": "country_id" }]
+    },
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "country_id",
+          "type": "integer",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 20,
+            "mostCommon": [
+              { "value": 2, "frequency": 0.05254 },
+              { "value": 3, "frequency": 0.05254 },
+              { "value": 4, "frequency": 0.05254 },
+              { "value": 5, "frequency": 0.05254 },
+              { "value": 6, "frequency": 0.05254 },
+              { "value": 7, "frequency": 0.05254 },
+              { "value": 8, "frequency": 0.05252 },
+              { "value": 9, "frequency": 0.05252 },
+              { "value": 10, "frequency": 0.05252 },
+              { "value": 11, "frequency": 0.05252 },
+              { "value": 12, "frequency": 0.05252 },
+              { "value": 13, "frequency": 0.05252 },
+              { "value": 14, "frequency": 0.05252 },
+              { "value": 15, "frequency": 0.05252 },
+              { "value": 16, "frequency": 0.05252 },
+              { "value": 17, "frequency": 0.05252 },
+              { "value": 18, "frequency": 0.05252 },
+              { "value": 19, "frequency": 0.05252 },
+              { "value": 20, "frequency": 0.05252 },
+              { "value": 1, "frequency": 0.002 }
+            ],
+            "histogram": [],
+            "correlation": 0.053949982
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "customers_pkey", "column": "customer_id" },
+        { "name": "customers_country_id_idx", "column": "country_id" }
+      ]
+    },
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": null,
+      "storedOrder": "order_id",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_customer_id_idx", "column": "customer_id" }
+      ]
+    },
+    {
+      "name": "parcels",
+      "rows": 1000000,
+      "filter": null,
+      "storedOrder": "parcel_id",
+      "columns": [
+        { "name": "parcel_id", "type": "integer", "stats": null },
+        { "name": "order_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "parcels_pkey", "column": "parcel_id" },
+        { "name": "parcels_order_id_idx", "column": "order_id" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "countries", "column": "country_id" },
+      "right": { "table": "customers", "column": "country_id" }
+    },
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    },
+    {
+      "left": { "table": "orders", "column": "order_id" },
+      "right": { "table": "parcels", "column": "order_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "countries",
+        "filtered": 1,
+        "indexes": [{ "index": "countries_pkey", "matched": 20 }]
+      },
+      {
+        "table": "customers",
+        "filtered": 50000,
+        "indexes": [
+          { "index": "customers_pkey", "matched": 50000 },
+          { "index": "customers_country_id_idx", "matched": 50000 }
+        ]
+      },
+      {
+        "table": "orders",
+        "filtered": 1000000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_customer_id_idx", "matched": 1000000 }
+        ]
+      },
+      {
+        "table": "parcels",
+        "filtered": 1000000,
+        "indexes": [
+          { "index": "parcels_pkey", "matched": 1000000 },
+          { "index": "parcels_order_id_idx", "matched": 1000000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["countries", "customers"], "rows": 100 },
+      { "tables": ["customers", "orders"], "rows": 1000000 },
+      { "tables": ["countries", "customers", "orders"], "rows": 2026 },
+      { "tables": ["orders", "parcels"], "rows": 1000000 },
+      { "tables": ["customers", "orders", "parcels"], "rows": 1000000 },
+      { "tables": ["countries", "customers", "orders", "parcels"], "rows": 2105 }
+    ],
+    "lookups": [
+      { "outer": ["countries"], "index": "customers_country_id_idx", "fetched": 100 },
+      { "outer": ["customers"], "index": "countries_pkey", "fetched": 50000 },
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 1000000 },
+      { "outer": ["countries", "customers"], "index": "orders_customer_id_idx", "fetched": 2026 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 1000000 },
+      { "outer": ["orders"], "index": "parcels_order_id_idx", "fetched": 1000000 },
+      { "outer": ["customers", "orders"], "index": "countries_pkey", "fetched": 1000000 },
+      { "outer": ["customers", "orders"], "index": "parcels_order_id_idx", "fetched": 1000000 },
+      {
+        "outer": ["countries", "customers", "orders"],
+        "index": "parcels_order_id_idx",
+        "fetched": 2105
+      },
+      { "outer": ["parcels"], "index": "orders_pkey", "fetched": 1000000 },
+      { "outer": ["orders", "parcels"], "index": "customers_pkey", "fetched": 1000000 },
+      { "outer": ["customers", "orders", "parcels"], "index": "countries_pkey", "fetched": 1000000 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "countries", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "customers", "index": "customers_country_id_idx" },
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" },
+        { "join": "hash", "scan": { "table": "parcels", "access": "seq" } }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 50000,
+      "estimatedCost": 23187.26,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "parcels",
+          "index": null,
+          "estimatedRows": 1000000,
+          "estimatedCost": 14432,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 50000,
+          "estimatedCost": 3880.27,
+          "children": [
+            {
+              "nodeType": "Nested Loop",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50000,
+              "estimatedCost": 3880.27,
+              "children": [
+                {
+                  "nodeType": "Nested Loop",
+                  "relation": null,
+                  "index": null,
+                  "estimatedRows": 2500,
+                  "estimatedCost": 361.17,
+                  "children": [
+                    {
+                      "nodeType": "Seq Scan",
+                      "relation": "countries",
+                      "index": null,
+                      "estimatedRows": 1,
+                      "estimatedCost": 1.25,
+                      "children": []
+                    },
+                    {
+                      "nodeType": "Bitmap Heap Scan",
+                      "relation": "customers",
+                      "index": null,
+                      "estimatedRows": 2500,
+                      "estimatedCost": 334.92,
+                      "children": [
+                        {
+                          "nodeType": "Bitmap Index Scan",
+                          "relation": null,
+                          "index": "customers_country_id_idx",
+                          "estimatedRows": 2500,
+                          "estimatedCost": 31.04,
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "nodeType": "Index Scan",
+                  "relation": "orders",
+                  "index": "orders_customer_id_idx",
+                  "estimatedRows": 20,
+                  "estimatedCost": 1.21,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 29683,
+    "optimizer": 2015185,
+    "bestPlan": {
+      "first": { "table": "countries", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "customers", "index": "customers_country_id_idx" },
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" },
+        { "join": "indexNestedLoop", "table": "parcels", "index": "parcels_order_id_idx" }
+      ]
+    }
+  },
+  "explanation": [
+    "PostgreSQL found Iceland among the 20 countries, 20, and looked up its customers through customers_country_id_idx, 4 × (1 + 100) = 404, and their orders through orders_customer_id_idx, 4 × (100 + 2,026) = 8,504. Then it read all 1,000,000 parcels, 1,000,000, and hashed them with the 2,026 orders, 2,026 + 1,000,000 = 1,002,026. With 100, 2,026 and 2,105 rows from the joins, the plan costs 2,015,185.",
+    "Its statistics for customers.country_id show that country 1 has 0.2% of the customers, but the query names the country, not its number, so it could not use them. It assumed an average country, a twentieth of the customers: 2,500 instead of 100, and 50,000 orders instead of 2,026. For 50,000 orders, reading every parcel once looked cheaper than looking them up.",
+    "Look up the orders' parcels through parcels_order_id_idx instead, 4 × (2,026 + 2,105) = 16,524: the plan costs 29,683. An average is wrong both ways: for a big country PostgreSQL expects too few rows, and for a small one too many, and then it reads a whole table to save lookups it never needed."
+  ]
+}
