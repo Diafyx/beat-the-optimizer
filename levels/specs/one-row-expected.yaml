@@ -62,6 +62,18 @@ tables:
             - { from: Brussels, to: BE }
     indexes:
       - { name: warehouses_pkey, column: warehouse_id, unique: true }
+  - name: vans
+    rows: 200
+    order: van_id
+    columns:
+      - name: van_id
+        type: integer
+        values: { kind: sequence }
+      - name: plate
+        type: text
+        values: { kind: label, prefix: 'V-' }
+    indexes:
+      - { name: vans_pkey, column: van_id, unique: true }
   - name: drivers
     rows: 400
     order: driver_id
@@ -120,20 +132,11 @@ tables:
             - { from: Athens, to: GR }
             - { from: Bern, to: CH }
             - { from: Brussels, to: BE }
+      - name: van
+        type: text
+        values: { kind: reference, table: vans, column: plate }
     indexes:
       - { name: drivers_pkey, column: driver_id, unique: true }
-  - name: vans
-    rows: 1000
-    order: van_id
-    columns:
-      - name: van_id
-        type: integer
-        values: { kind: sequence }
-      - name: driver_id
-        type: integer
-        values: { kind: reference, table: drivers, column: driver_id }
-    indexes:
-      - { name: vans_pkey, column: van_id, unique: true }
 afterAnalyze: []
 level:
   id: one-row-expected
@@ -150,8 +153,8 @@ level:
       right: { table: drivers, column: country }
     - left: { table: warehouses, column: city }
       right: { table: drivers, column: city }
-    - left: { table: drivers, column: driver_id }
-      right: { table: vans, column: driver_id }
+    - left: { table: drivers, column: van }
+      right: { table: vans, column: plate }
   orderBy: null
   locks: []
   stats:
