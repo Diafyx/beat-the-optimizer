@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1040
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: country
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: IS, weight: 1 }
+            - { value: 'NO', weight: 49.5 }
+            - { value: SE, weight: 49.5 }
+      - name: language
+        type: text
+        values:
+          kind: derived
+          column: country
+          map:
+            - { from: IS, to: is }
+            - { from: 'NO', to: nb }
+            - { from: SE, to: sv }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 500000
+    order: order_id
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+  - name: parcels
+    rows: 500000
+    order: parcel_id
+    columns:
+      - name: parcel_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+    indexes:
+      - { name: parcels_pkey, column: parcel_id, unique: true }
+      - { name: parcels_order_id_idx, column: order_id }
+  - name: claims
+    rows: 100000
+    order: claim_id
+    columns:
+      - name: claim_id
+        type: integer
+        values: { kind: sequence }
+      - name: parcel_id
+        type: integer
+        values: { kind: reference, table: parcels, column: parcel_id }
+      - name: reason
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: lost, weight: 0.5 }
+            - { value: late, weight: 59.5 }
+            - { value: damaged, weight: 40 }
+    indexes:
+      - { name: claims_pkey, column: claim_id, unique: true }
+      - { name: claims_parcel_id_idx, column: parcel_id }
+      - { name: claims_reason_idx, column: reason }
+afterAnalyze: []
+level:
+  id: from-the-far-end
+  title: From the far end
+  story:
+    - 'Icelandic support answers claims in Icelandic. It wants the claims for lost parcels from customers in Iceland who speak Icelandic.'
+    - 'There are 50,000 customers, half a million orders, each with one parcel, and 100,000 claims. One claim in 200 is for a lost parcel.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: claims, column: claim_id }
+  filters:
+    - { table: customers, column: country, op: '=', value: IS }
+    - { table: customers, column: language, op: '=', value: is }
+    - { table: claims, column: reason, op: '=', value: lost }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+    - left: { table: orders, column: order_id }
+      right: { table: parcels, column: order_id }
+    - left: { table: parcels, column: parcel_id }
+      right: { table: claims, column: parcel_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: customers, column: country }
+    - { table: customers, column: language }
+    - { table: claims, column: reason }
+  explanation:
+    - "PostgreSQL started from the customers. It read all 50,000 to find the ones in Iceland, 50,000, and looked up their orders through orders_customer_id_idx, 4 × (500 + 5,077) = 22,308, the orders' parcels through parcels_order_id_idx, 4 × (5,077 + 5,013) = 40,360, and the parcels' claims through claims_parcel_id_idx, 4 × (5,013 + 929) = 23,768. With 5,077, 5,013 and 4 rows from the joins, the plan costs 146,530."
+    - 'Its statistics say 1% of the customers live in Iceland and 1% speak Icelandic. It multiplied the two as if they were independent and expected 5 customers, 50 orders and 1 claim, so starting there looked almost free. But everyone in Iceland speaks Icelandic, and no one else does: there are 500 such customers, a hundred times more, and every lookup after them was a hundred times more too.'
+    - 'Start from the other end. claims_reason_idx finds the 500 claims for lost parcels, 4 × 500 = 2,000. Look up their parcels through parcels_pkey, 4 × (500 + 500) = 4,000, their orders through orders_pkey, 4,000, and their customers through customers_pkey, 4,000. With 500, 500 and 4 rows from the joins, the plan costs 15,004. In a chain of joins, start from the end with the fewest rows. PostgreSQL starts from the end it believes is smallest, so one bad estimate at one end turns the whole plan around.'

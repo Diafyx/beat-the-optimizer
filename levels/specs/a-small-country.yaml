@@ -1,0 +1,126 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1043
+tables:
+  - name: countries
+    rows: 20
+    order: country_id
+    columns:
+      - name: country_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values:
+          kind: derived
+          column: country_id
+          map:
+            - { from: 1, to: Iceland }
+            - { from: 2, to: Norway }
+            - { from: 3, to: Sweden }
+            - { from: 4, to: Denmark }
+            - { from: 5, to: Finland }
+            - { from: 6, to: Estonia }
+            - { from: 7, to: Latvia }
+            - { from: 8, to: Lithuania }
+            - { from: 9, to: Ireland }
+            - { from: 10, to: Portugal }
+            - { from: 11, to: Spain }
+            - { from: 12, to: France }
+            - { from: 13, to: Germany }
+            - { from: 14, to: Austria }
+            - { from: 15, to: Czechia }
+            - { from: 16, to: Poland }
+            - { from: 17, to: Italy }
+            - { from: 18, to: Greece }
+            - { from: 19, to: Switzerland }
+            - { from: 20, to: Belgium }
+    indexes:
+      - { name: countries_pkey, column: country_id, unique: true }
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: country_id
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 0.2 }
+            - { value: 2, weight: 5.2526 }
+            - { value: 3, weight: 5.2526 }
+            - { value: 4, weight: 5.2526 }
+            - { value: 5, weight: 5.2526 }
+            - { value: 6, weight: 5.2526 }
+            - { value: 7, weight: 5.2526 }
+            - { value: 8, weight: 5.2526 }
+            - { value: 9, weight: 5.2526 }
+            - { value: 10, weight: 5.2526 }
+            - { value: 11, weight: 5.2526 }
+            - { value: 12, weight: 5.2526 }
+            - { value: 13, weight: 5.2526 }
+            - { value: 14, weight: 5.2526 }
+            - { value: 15, weight: 5.2526 }
+            - { value: 16, weight: 5.2526 }
+            - { value: 17, weight: 5.2526 }
+            - { value: 18, weight: 5.2526 }
+            - { value: 19, weight: 5.2526 }
+            - { value: 20, weight: 5.2526 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+      - { name: customers_country_id_idx, column: country_id }
+  - name: orders
+    rows: 1000000
+    order: order_id
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+  - name: parcels
+    rows: 1000000
+    order: parcel_id
+    columns:
+      - name: parcel_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+    indexes:
+      - { name: parcels_pkey, column: parcel_id, unique: true }
+      - { name: parcels_order_id_idx, column: order_id }
+afterAnalyze: []
+level:
+  id: a-small-country
+  title: A small country
+  story:
+    - 'Marketing wants every parcel sent to customers in Iceland.'
+    - 'The shop sells in 20 countries. Iceland is the smallest: 100 of its 50,000 customers. There are a million orders, each with one parcel.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: parcels, column: parcel_id }
+  filters:
+    - { table: countries, column: name, op: '=', value: Iceland }
+  joins:
+    - left: { table: countries, column: country_id }
+      right: { table: customers, column: country_id }
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+    - left: { table: orders, column: order_id }
+      right: { table: parcels, column: order_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: customers, column: country_id }
+  explanation:
+    - 'PostgreSQL found Iceland among the 20 countries, 20, and looked up its customers through customers_country_id_idx, 4 × (1 + 100) = 404, and their orders through orders_customer_id_idx, 4 × (100 + 2,026) = 8,504. Then it read all 1,000,000 parcels, 1,000,000, and hashed them with the 2,026 orders, 2,026 + 1,000,000 = 1,002,026. With 100, 2,026 and 2,105 rows from the joins, the plan costs 2,015,185.'
+    - 'Its statistics for customers.country_id show that country 1 has 0.2% of the customers, but the query names the country, not its number, so it could not use them. It assumed an average country, a twentieth of the customers: 2,500 instead of 100, and 50,000 orders instead of 2,026. For 50,000 orders, reading every parcel once looked cheaper than looking them up.'
+    - "Look up the orders' parcels through parcels_order_id_idx instead, 4 × (2,026 + 2,105) = 16,524: the plan costs 29,683. An average is wrong both ways: for a big country PostgreSQL expects too few rows, and for a small one too many, and then it reads a whole table to save lookups it never needed."

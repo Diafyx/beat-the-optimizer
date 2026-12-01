@@ -50,6 +50,12 @@ export const LEVEL_IDS = [
   'touched-last-night',
   'new-market',
   'hash-first',
+  // Added for puzzles #37 to #41 (#146): joins of four tables, and on two columns.
+  'from-the-far-end',
+  'smallest-first',
+  'the-error-grows',
+  'a-small-country',
+  'country-and-city',
 ] as const;
 
 export type LevelLoader = () => Promise<Level>;

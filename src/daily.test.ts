@@ -79,8 +79,8 @@ describe('dailyPuzzle', () => {
     expect(ROTATION).toEqual(LEVEL_IDS);
   });
 
-  it('keeps the levels of puzzles already played when levels are added (#122, #124, #128, #132, #133, #141)', () => {
-    const levels = Array.from({ length: 36 }, (_, i) => dailyPuzzle(at(2026, 11, 23 + i)).level);
+  it('keeps the levels of puzzles already played when levels are added (#122, #124, #128, #132, #133, #141, #146)', () => {
+    const levels = Array.from({ length: 41 }, (_, i) => dailyPuzzle(at(2026, 11, 23 + i)).level);
     expect(levels).toEqual([
       'needle',
       'read-the-stats',
@@ -118,6 +118,11 @@ describe('dailyPuzzle', () => {
       'touched-last-night',
       'new-market',
       'hash-first',
+      'from-the-far-end',
+      'smallest-first',
+      'the-error-grows',
+      'a-small-country',
+      'country-and-city',
     ]);
     expect(dailyPuzzle(at(2026, 12, 3)).number).toBe(11);
     expect(dailyPuzzle(at(2026, 12, 8))).toMatchObject({ number: 16, level: 'big-table-first' });
@@ -125,6 +130,7 @@ describe('dailyPuzzle', () => {
     expect(dailyPuzzle(at(2026, 12, 16))).toMatchObject({ number: 24, level: 'goes-together' });
     expect(dailyPuzzle(at(2026, 12, 20))).toMatchObject({ number: 28, level: 'in-any-case' });
     expect(dailyPuzzle(at(2026, 12, 23))).toMatchObject({ number: 31, level: 'still-pending' });
+    expect(dailyPuzzle(at(2026, 12, 29))).toMatchObject({ number: 37, level: 'from-the-far-end' });
   });
 
   it('changes puzzle at local midnight across a month and a year', () => {

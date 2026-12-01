@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1039
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: products
+    rows: 10000
+    order: product_id
+    columns:
+      - name: product_id
+        type: integer
+        values: { kind: sequence }
+      - name: category
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: books, weight: 20 }
+            - { value: games, weight: 30 }
+            - { value: toys, weight: 50 }
+    indexes:
+      - { name: products_pkey, column: product_id, unique: true }
+  - name: stores
+    rows: 500
+    order: store_id
+    columns:
+      - name: store_id
+        type: integer
+        values: { kind: sequence }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: open, weight: 1 }
+    indexes:
+      - { name: stores_pkey, column: store_id, unique: true }
+  - name: sales
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: sale_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: product_id
+        type: integer
+        values: { kind: reference, table: products, column: product_id }
+      - name: store_id
+        type: integer
+        values: { kind: reference, table: stores, column: store_id }
+    indexes:
+      - { name: sales_pkey, column: sale_id, unique: true }
+      - { name: sales_customer_id_idx, column: customer_id }
+      - { name: sales_product_id_idx, column: product_id }
+      - { name: sales_store_id_idx, column: store_id }
+afterAnalyze:
+  - "UPDATE stores SET status = 'closed' WHERE store_id > 5"
+level:
+  id: smallest-first
+  title: Smallest first
+  story:
+    - 'Last night the chain closed all its stores but five. Head office wants the book sales of the five still open, with the customers who bought them.'
+    - 'There are a million sales, stored in no particular order, from 50,000 customers, 10,000 products and 500 stores. One product in five is a book.'
+  select:
+    - { table: customers, column: name }
+    - { table: sales, column: sale_id }
+  filters:
+    - { table: stores, column: status, op: '=', value: open }
+    - { table: products, column: category, op: '=', value: books }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: sales, column: customer_id }
+    - left: { table: products, column: product_id }
+      right: { table: sales, column: product_id }
+    - left: { table: stores, column: store_id }
+      right: { table: sales, column: store_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: stores, column: status }
+    - { table: products, column: category }
+  explanation:
+    - 'PostgreSQL read all 1,000,000 sales, 1,000,000, and the 10,000 products for the 2,000 books, 10,000, and hashed them, 1,000,000 + 2,000 = 1,002,000, which gave 199,518 rows. It hashed those with all 50,000 customers, 50,000 + 249,518, and the result with the 5 open stores, 500 + 199,523. With 199,518, 199,518 and 1,982 rows from the joins, the plan costs 2,912,559.'
+    - 'Its statistics were taken before the stores closed, when every store was open. So it expected the filter on stores to keep all of them, and the plan to return 200,000 rows. For that many, reading every sale once was the cheapest start. It even expected 1,000 open stores: the update left the 495 old rows on disk next to the new ones until vacuum removes them, and PostgreSQL scales its row count to the size of the table on disk.'
+    - 'Start from the 5 open stores instead: read the 500 stores, 500, and look up their sales through sales_store_id_idx, 4 × (5 + 10,102) = 40,428. Hash those 10,102 sales with the 2,000 books, 10,000 + 12,102, and look up the buyers through customers_pkey, 4 × (1,982 + 1,982) = 15,856. With 10,102, 1,982 and 1,982 rows from the joins, the plan costs 92,952. In a star, start from the smallest filtered table and reach the big table through its index, so every join after it works on few rows.'
