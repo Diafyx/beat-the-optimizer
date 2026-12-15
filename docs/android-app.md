@@ -12,7 +12,9 @@ Version 1 of the app, in the first closed test, was a Trusted Web Activity
 built with Bubblewrap. Version 2 is the first built with Capacitor: same
 package name, same upload key. Version 3 adds Android's share sheet, the
 Optimizer wording and levels 11 to 23. It is also the first built with
-`GOATCOUNTER_CODE`, so it counts visits like the website.
+`GOATCOUNTER_CODE`, so it counts visits like the website. Version 4 adds
+levels 24 to 41, with `LIMIT`, four tables and joins on two columns. It also
+says when a puzzle is a rerun, and by how much the player beat the Optimizer.
 
 ## Settings
 
