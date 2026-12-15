@@ -1,18 +1,6 @@
 # yaml-language-server: $schema=../../schema/level-spec.schema.json
 seed: 1043
 tables:
-  - name: agents
-    rows: 50
-    order: agent_id
-    columns:
-      - name: agent_id
-        type: integer
-        values: { kind: sequence }
-      - name: name
-        type: text
-        values: { kind: label, prefix: 'agent ' }
-    indexes:
-      - { name: agents_pkey, column: agent_id, unique: true }
   - name: orders
     rows: 100000
     order: order_id
@@ -37,7 +25,7 @@ tables:
         values: { kind: uniform, min: 1, max: 5000000 }
       - name: agent_id
         type: integer
-        values: { kind: reference, table: agents, column: agent_id }
+        values: { kind: uniform, min: 1, max: 50 }
       - name: status
         type: text
         values:
@@ -71,13 +59,12 @@ tables:
       - { name: messages_ticket_id_idx, column: ticket_id }
 afterAnalyze: []
 level:
-  id: in-the-archive-probe
+  id: zz-probe
   title: In the archive
   story:
-    - 'Support wants every message from a courier on an open ticket, with the amount of the order it is about and the agent who handles it. Only orders that are still in the orders table count.'
+    - 'A temporary spec that checks the advice in level 42.'
     - 'There are 100,000 tickets, and a million messages stored in no particular order. A ticket can be about any of the 5 million orders the shop ever took. But older orders moved to an archive, and the orders table keeps only the newest 100,000.'
   select:
-    - { table: agents, column: name }
     - { table: orders, column: amount }
     - { table: messages, column: message_id }
   filters:
@@ -85,8 +72,6 @@ level:
     - { table: tickets, column: order_id, op: '>=', value: 4900001 }
     - { table: messages, column: sender, op: '=', value: courier }
   joins:
-    - left: { table: agents, column: agent_id }
-      right: { table: tickets, column: agent_id }
     - left: { table: orders, column: order_id }
       right: { table: tickets, column: order_id }
     - left: { table: tickets, column: ticket_id }
