@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1038
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: country
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: IS, weight: 1 }
+            - { value: 'NO', weight: 49.5 }
+            - { value: SE, weight: 49.5 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: zones
+    rows: 2000
+    order: zone_id
+    columns:
+      - name: zone_id
+        type: integer
+        values: { kind: sequence }
+      - name: code
+        type: text
+        values: { kind: label, prefix: 'Z-' }
+    indexes:
+      - { name: zones_pkey, column: zone_id, unique: true }
+  - name: orders
+    rows: 500000
+    order: order_id
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: currency
+        type: text
+        values:
+          kind: follows
+          through: customer_id
+          column: country
+          map:
+            - { from: IS, to: ISK }
+            - { from: 'NO', to: NOK }
+            - { from: SE, to: SEK }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+  - name: parcels
+    rows: 500000
+    order: parcel_id
+    columns:
+      - name: parcel_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+      - name: carrier
+        type: text
+        values:
+          kind: follows
+          through: order_id
+          column: currency
+          map:
+            - { from: ISK, to: Posturinn }
+            - { from: NOK, to: Posten }
+            - { from: SEK, to: PostNord }
+      - name: zone
+        type: text
+        values: { kind: reference, table: zones, column: code }
+    indexes:
+      - { name: parcels_pkey, column: parcel_id, unique: true }
+      - { name: parcels_order_id_idx, column: order_id }
+afterAnalyze: []
+level:
+  id: the-error-grows
+  title: The error grows
+  story:
+    - 'Posturinn, the Icelandic post, wants the delivery zone of each parcel it carries for customers in Iceland who pay in krónur.'
+    - "There are 50,000 customers and half a million orders, each with one parcel, sent to one of 2,000 delivery zones. Each order is paid in its customer's currency, and each parcel goes with the post of that currency's country."
+  select:
+    - { table: parcels, column: parcel_id }
+    - { table: zones, column: zone_id }
+  filters:
+    - { table: customers, column: country, op: '=', value: IS }
+    - { table: orders, column: currency, op: '=', value: ISK }
+    - { table: parcels, column: carrier, op: '=', value: Posturinn }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+    - left: { table: orders, column: order_id }
+      right: { table: parcels, column: order_id }
+    - left: { table: parcels, column: zone }
+      right: { table: zones, column: code }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: customers, column: country }
+    - { table: orders, column: currency }
+    - { table: parcels, column: carrier }
+  explanation:
+    - 'PostgreSQL read all 500,000 orders for the 5,060 in krónur, 500,000, and all 50,000 customers for the 500 in Iceland, 50,000, and hashed them, 5,060 + 500 = 5,560. It looked up their parcels through parcels_order_id_idx, 4 × (5,060 + 4,975) = 40,140. Then, in a nested loop, it read all 2,000 zones for each of the 4,975 parcels: 4,975 × 2,000 = 9,950,000. With 2,000 to read the zones once and 5,060, 4,975 and 4,975 rows from the joins, the plan costs 10,562,710.'
+    - "Its statistics say 1% of the customers live in Iceland, 1% of the orders are paid in krónur and 1% of the parcels go with Posturinn. It multiplied the shares as if they were independent: 51 rows from the first join, a hundred times too few, and 1 parcel after the second, five thousand times too few. For one parcel, reading the zones once is cheaper than hashing them. But all three filters pick the same customers' rows."
+    - 'Read the 50,000 customers for the 500 in Iceland and look up their orders through orders_customer_id_idx instead, 4 × (500 + 5,060) = 22,240. Look up the parcels as before, and hash the 4,975 parcels with the zones, 4,975 + 2,000 = 6,975: the plan costs 136,365. Each join multiplies its share into the estimate, so a small error at the first join grows at every join after it, and the last choice in the plan rests on the worst estimate of all.'
