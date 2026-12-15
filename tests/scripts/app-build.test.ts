@@ -9,6 +9,12 @@ describe('withAppLinks', () => {
     );
   });
 
+  it('keeps the section of a page that a link points to', () => {
+    expect(withAppLinks('<a href="/about#feedback">Feedback</a>')).toBe(
+      '<a href="/about.html#feedback">Feedback</a>',
+    );
+  });
+
   it('leaves the game, files and other sites alone', () => {
     const html =
       '<a href="/">Play</a><link href="/fonts/a.woff2" /><a href="https://x.org/about">x</a>';
