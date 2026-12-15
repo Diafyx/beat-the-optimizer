@@ -96,4 +96,6 @@ level:
     - { table: tickets, column: status }
     - { table: messages, column: sender }
   explanation:
-    - 'Written once PostgreSQL has planned the query.'
+    - 'Every order_id in orders is different, so PostgreSQL assumed that every ticket would find its order there. It expected 400 rows before the join with orders and 400 after it: a join that removes nothing can wait, so it left orders for last. It read all 1,000,000 messages and hashed the 20,000 from couriers with the 2,000 open tickets, and the plan costs 1,033,244.'
+    - 'But only 46 of the 2,000 open tickets are about an order that is still in the table. Read the open tickets through tickets_status_idx, 4 × 2,000 = 8,000, and look up their orders first, through orders_pkey, 4 × (2,000 + 46) = 8,184. Then only 46 tickets need their messages, through messages_ticket_id_idx, 4 × (46 + 457) = 2,012. With the agents hashed last, the plan costs 18,393, for 17 rows.'
+    - 'A join can remove rows just as a filter does, but PostgreSQL keeps no statistics on how many keys find a match. It does keep them on tickets.order_id. Add the filter tickets.order_id >= 4900001, the oldest order still in the table, and it expects about 40 tickets instead of 2,000.'
