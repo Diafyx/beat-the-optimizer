@@ -1,0 +1,280 @@
+{
+  "format": 1,
+  "id": "the-error-grows",
+  "title": "The error grows",
+  "story": [
+    "Posturinn, the Icelandic post, wants the delivery zone of each parcel it carries for customers in Iceland who pay in krónur.",
+    "There are 50,000 customers and half a million orders, each with one parcel, sent to one of 2,000 delivery zones. Each order is paid in its customer's currency, and each parcel goes with the post of that currency's country."
+  ],
+  "sql": "SELECT parcels.parcel_id, zones.zone_id\nFROM customers\nJOIN orders ON orders.customer_id = customers.customer_id\nJOIN parcels ON parcels.order_id = orders.order_id\nJOIN zones ON zones.code = parcels.zone\nWHERE customers.country = 'IS'\n  AND orders.currency = 'ISK'\n  AND parcels.carrier = 'Posturinn'",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": "country = 'IS'",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "NO", "frequency": 0.495 },
+              { "value": "SE", "frequency": 0.495 },
+              { "value": "IS", "frequency": 0.01 }
+            ],
+            "histogram": [],
+            "correlation": 0.48618972
+          }
+        }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id" }]
+    },
+    {
+      "name": "zones",
+      "rows": 2000,
+      "filter": null,
+      "storedOrder": "zone_id",
+      "columns": [
+        { "name": "zone_id", "type": "integer", "stats": null },
+        { "name": "code", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "zones_pkey", "column": "zone_id" }]
+    },
+    {
+      "name": "orders",
+      "rows": 500000,
+      "filter": "currency = 'ISK'",
+      "storedOrder": "order_id",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "currency",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "NOK", "frequency": 0.495114 },
+              { "value": "SEK", "frequency": 0.494766 },
+              { "value": "ISK", "frequency": 0.01012 }
+            ],
+            "histogram": [],
+            "correlation": 0.48892203
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id" },
+        { "name": "orders_customer_id_idx", "column": "customer_id" }
+      ]
+    },
+    {
+      "name": "parcels",
+      "rows": 500000,
+      "filter": "carrier = 'Posturinn'",
+      "storedOrder": "parcel_id",
+      "columns": [
+        { "name": "parcel_id", "type": "integer", "stats": null },
+        { "name": "order_id", "type": "integer", "stats": null },
+        {
+          "name": "carrier",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "Posten", "frequency": 0.495508 },
+              { "value": "PostNord", "frequency": 0.494542 },
+              { "value": "Posturinn", "frequency": 0.00995 }
+            ],
+            "histogram": [],
+            "correlation": 0.4899386
+          }
+        },
+        { "name": "zone", "type": "text", "stats": null }
+      ],
+      "indexes": [
+        { "name": "parcels_pkey", "column": "parcel_id" },
+        { "name": "parcels_order_id_idx", "column": "order_id" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    },
+    {
+      "left": { "table": "orders", "column": "order_id" },
+      "right": { "table": "parcels", "column": "order_id" }
+    },
+    {
+      "left": { "table": "parcels", "column": "zone" },
+      "right": { "table": "zones", "column": "code" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 500,
+        "indexes": [{ "index": "customers_pkey", "matched": 50000 }]
+      },
+      {
+        "table": "zones",
+        "filtered": 2000,
+        "indexes": [{ "index": "zones_pkey", "matched": 2000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 5060,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 500000 },
+          { "index": "orders_customer_id_idx", "matched": 500000 }
+        ]
+      },
+      {
+        "table": "parcels",
+        "filtered": 4975,
+        "indexes": [
+          { "index": "parcels_pkey", "matched": 500000 },
+          { "index": "parcels_order_id_idx", "matched": 500000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["customers", "orders"], "rows": 5060 },
+      { "tables": ["zones", "parcels"], "rows": 4975 },
+      { "tables": ["orders", "parcels"], "rows": 4975 },
+      { "tables": ["customers", "orders", "parcels"], "rows": 4975 },
+      { "tables": ["zones", "orders", "parcels"], "rows": 4975 },
+      { "tables": ["customers", "zones", "orders", "parcels"], "rows": 4975 }
+    ],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 5060 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 5060 },
+      { "outer": ["orders"], "index": "parcels_order_id_idx", "fetched": 4975 },
+      { "outer": ["customers", "orders"], "index": "parcels_order_id_idx", "fetched": 4975 },
+      { "outer": ["parcels"], "index": "orders_pkey", "fetched": 4975 },
+      { "outer": ["zones", "parcels"], "index": "orders_pkey", "fetched": 4975 },
+      { "outer": ["orders", "parcels"], "index": "customers_pkey", "fetched": 4975 },
+      { "outer": ["zones", "orders", "parcels"], "index": "customers_pkey", "fetched": 4975 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "seq" },
+      "steps": [
+        { "join": "hash", "scan": { "table": "customers", "access": "seq" } },
+        { "join": "indexNestedLoop", "table": "parcels", "index": "parcels_order_id_idx" },
+        { "join": "nestedLoop", "scan": { "table": "zones", "access": "seq" } }
+      ]
+    },
+    "explain": {
+      "nodeType": "Nested Loop",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 1,
+      "estimatedCost": 10147.2,
+      "children": [
+        {
+          "nodeType": "Nested Loop",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 1,
+          "estimatedCost": 10090.2,
+          "children": [
+            {
+              "nodeType": "Hash Join",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 51,
+              "estimatedCost": 9886.53,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "orders",
+                  "index": null,
+                  "estimatedRows": 5060,
+                  "estimatedCost": 8970,
+                  "children": []
+                },
+                {
+                  "nodeType": "Hash",
+                  "relation": null,
+                  "index": null,
+                  "estimatedRows": 500,
+                  "estimatedCost": 897,
+                  "children": [
+                    {
+                      "nodeType": "Seq Scan",
+                      "relation": "customers",
+                      "index": null,
+                      "estimatedRows": 500,
+                      "estimatedCost": 897,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "nodeType": "Index Scan",
+              "relation": "parcels",
+              "index": "parcels_order_id_idx",
+              "estimatedRows": 1,
+              "estimatedCost": 3.98,
+              "children": []
+            }
+          ]
+        },
+        {
+          "nodeType": "Seq Scan",
+          "relation": "zones",
+          "index": null,
+          "estimatedRows": 2000,
+          "estimatedCost": 32,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 136365,
+    "optimizer": 10562710,
+    "bestPlan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" },
+        { "join": "indexNestedLoop", "table": "parcels", "index": "parcels_order_id_idx" },
+        { "join": "hash", "scan": { "table": "zones", "access": "seq" } }
+      ]
+    }
+  },
+  "explanation": [
+    "PostgreSQL read all 500,000 orders for the 5,060 in krónur, 500,000, and all 50,000 customers for the 500 in Iceland, 50,000, and hashed them, 5,060 + 500 = 5,560. It looked up their parcels through parcels_order_id_idx, 4 × (5,060 + 4,975) = 40,140. Then, in a nested loop, it read all 2,000 zones for each of the 4,975 parcels: 4,975 × 2,000 = 9,950,000. With 2,000 to read the zones once and 5,060, 4,975 and 4,975 rows from the joins, the plan costs 10,562,710.",
+    "Its statistics say 1% of the customers live in Iceland, 1% of the orders are paid in krónur and 1% of the parcels go with Posturinn. It multiplied the shares as if they were independent: 51 rows from the first join, a hundred times too few, and 1 parcel after the second, five thousand times too few. For one parcel, reading the zones once is cheaper than hashing them. But all three filters pick the same customers' rows.",
+    "Read the 50,000 customers for the 500 in Iceland and look up their orders through orders_customer_id_idx instead, 4 × (500 + 5,060) = 22,240. Look up the parcels as before, and hash the 4,975 parcels with the zones, 4,975 + 2,000 = 6,975: the plan costs 136,365. Each join multiplies its share into the estimate, so a small error at the first join grows at every join after it, and the last choice in the plan rests on the worst estimate of all."
+  ]
+}

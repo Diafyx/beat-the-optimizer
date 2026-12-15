@@ -49,6 +49,17 @@ test.describe('app shell', () => {
     await page.getByRole('link', { name: 'Play today’s puzzle' }).click();
     await expect(page.getByText(/^Puzzle #\d+ · /)).toBeVisible();
   });
+
+  test('links to where feedback goes', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('link', { name: 'Feedback' }).click();
+    await expect(page).toHaveURL(/\/about#feedback$/);
+    await expect(page.getByRole('heading', { name: 'Feedback' })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Send it on GitHub' })).toHaveAttribute(
+      'href',
+      'https://github.com/Diafyx/beat-the-optimizer/issues/new/choose',
+    );
+  });
 });
 
 test.describe('layout at 360 px', () => {

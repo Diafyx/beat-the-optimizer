@@ -4,26 +4,50 @@ import { allowedByLocks, enumeratePlans, type Level, type Lock } from '../engine
 import { LEVEL_IDS } from '../levels.ts';
 import { candidates, choices } from './plan-choices.ts';
 
+type Candidate = ReturnType<typeof candidates>[number];
+
 const read = (path: string): Level => JSON.parse(readFileSync(path, 'utf8')) as Level;
 const example = read('tests/fixtures/example-level.json');
 const levels = LEVEL_IDS.map((id) => read(`levels/${id}.json`));
 
-/** Every plan the builder lets the player finish, by trying every enabled option. */
-function buildable(level: Level): string[] {
+/** What the walk below reads from `choices`: every answer, and the plan or else the open question. */
+const walked = ({ questions, plan }: ReturnType<typeof choices>) => ({
+  answers: questions.map(({ key, answer }) => [key, answer]),
+  open: plan === null ? questions.at(-1) : null,
+  plan,
+});
+
+/**
+ * Every plan the builder lets the player finish, by trying every enabled
+ * option. A level of four tables has up to 50,000 plans, and starting every
+ * call from all of them is too slow, so each branch passes on only the
+ * candidates whose answers so far are the chosen ones. The answers, the open
+ * question and the plan depend only on those. (The options of earlier
+ * questions also list the other answers, which the walk does not read.) With
+ * `compare`, each call is also made with every candidate, and what the walk
+ * reads must agree.
+ */
+function buildable(level: Level, compare = false): string[] {
   const all = candidates(level);
   const plans: string[] = [];
-  const walk = (chosen: ReadonlyMap<string, string>): void => {
-    const { questions, plan } = choices(level, chosen, all);
+  const walk = (chosen: ReadonlyMap<string, string>, left: readonly Candidate[]): void => {
+    const result = choices(level, chosen, left);
+    if (compare) expect(walked(result)).toEqual(walked(choices(level, chosen, all)));
+    const { questions, plan } = result;
     if (plan !== null) {
       plans.push(JSON.stringify(plan));
       return;
     }
     const open = questions.at(-1);
+    const k = questions.length - 1;
     for (const option of open?.options.filter(({ enabled }) => enabled) ?? []) {
-      walk(new Map([...chosen, [open?.key ?? '', option.value]]));
+      walk(
+        new Map([...chosen, [open?.key ?? '', option.value]]),
+        left.filter((candidate) => candidate.answers[k]?.value === option.value),
+      );
     }
   };
-  walk(new Map());
+  walk(new Map(), all);
   return plans;
 }
 
@@ -68,7 +92,7 @@ describe('choices', () => {
   );
 
   it('builds every plan of a four-table chain, each once', () => {
-    const built = buildable(chain);
+    const built = buildable(chain, true);
     expect(built.length).toBeGreaterThan(100);
     expect(built.sort()).toEqual(allowed(chain).sort());
     expect(new Set(built).size).toBe(built.length);
@@ -76,7 +100,7 @@ describe('choices', () => {
 
   it('builds exactly the plans that a join order lock of four tables allows', () => {
     const level: Level = { ...chain, locks: [{ kind: 'joinOrder', tables: ['b', 'a', 'c', 'd'] }] };
-    const built = buildable(level);
+    const built = buildable(level, true);
     expect(built.length).toBeGreaterThan(0);
     expect(built.length).toBeLessThan(enumeratePlans(level).length);
     expect(built.sort()).toEqual(allowed(level).sort());
@@ -84,7 +108,7 @@ describe('choices', () => {
 
   it.each(locked)('builds exactly the plans that %s allows', (_, locks) => {
     const level = { ...example, locks };
-    const built = buildable(level);
+    const built = buildable(level, true);
     expect(built.length).toBeLessThan(enumeratePlans(level).length);
     expect(built.sort()).toEqual(allowed(level).sort());
   });
