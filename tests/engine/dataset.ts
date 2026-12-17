@@ -2,7 +2,7 @@
  * Tiny in-memory datasets for testing the cost model against real rows.
  *
  * levelFrom measures a dataset the way the authoring pipeline does, from the
- * definitions in docs/level-format.md and ADR 0006 (rule 8). simulate runs a
+ * definitions in docs/level-format.md, ADR 0006 (rule 8) and ADR 0007 (rule 9). simulate runs a
  * plan over the rows, pulling one row at a time like PostgreSQL's executor,
  * and counts what each operator touches under the cost model's rules. The
  * engine's costs, from the counts alone, must match the simulation.
@@ -10,7 +10,9 @@
 import type {
   ColumnRef,
   ExplainNode,
+  FilterKind,
   Index,
+  IndexCardinality,
   JoinPredicate,
   Level,
   Plan,
@@ -26,6 +28,18 @@ import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
 import { neededStops, type NeededStop } from '../../src/engine/stops.ts';
 import { connectedSets } from '../../src/engine/validate.ts';
 
+/** A predicate on one column: at most a value, or one of a list; a list of one is `=`. */
+export type DataFilter = { readonly column: string } & (
+  { readonly atMost: number } | { readonly oneOf: readonly number[] }
+);
+
+export interface DataIndex {
+  readonly name: string;
+  readonly column: string;
+  /** The second column, for an index on two. */
+  readonly second?: string;
+}
+
 export interface DataTable {
   readonly name: string;
   readonly columns: readonly string[];
@@ -33,9 +47,11 @@ export interface DataTable {
   readonly rows: readonly (readonly number[])[];
   /** Declared only when the rows really are in ascending order of it. */
   readonly storedOrder: string | null;
-  readonly indexes: readonly Index[];
-  /** The query's predicates on the table, each `column <= atMost`. */
-  readonly filters: readonly { readonly column: string; readonly atMost: number }[];
+  readonly indexes: readonly DataIndex[];
+  /** The query's predicates on the table. */
+  readonly filters: readonly DataFilter[];
+  /** The rows on pages changed since the last VACUUM, by number; none if not given. */
+  readonly changed?: readonly number[];
 }
 
 export interface Dataset {
@@ -43,6 +59,8 @@ export interface Dataset {
   readonly joins: readonly JoinPredicate[];
   readonly orderBy: ColumnRef | null;
   readonly limit?: number;
+  /** The columns the query returns, which decide what an index covers. */
+  readonly select?: readonly ColumnRef[];
 }
 
 /** One row of a join: each table's row number. */
@@ -82,7 +100,10 @@ function rowOf(tuple: Tuple, name: string): number {
 function passes(data: Dataset, name: string, row: number, column?: string): boolean {
   return table(data, name)
     .filters.filter((filter) => column === undefined || filter.column === column)
-    .every((filter) => value(data, name, row, filter.column) <= filter.atMost);
+    .every((filter) => {
+      const v = value(data, name, row, filter.column);
+      return 'oneOf' in filter ? filter.oneOf.includes(v) : v <= filter.atMost;
+    });
 }
 
 const rowNumbers = (t: DataTable): number[] => t.rows.map((_, i) => i);
@@ -125,6 +146,98 @@ function joinRows(data: Dataset, names: readonly string[]): Tuple[] {
   return tuples;
 }
 
+const hasTwoColumns = (data: Dataset): boolean =>
+  data.tables.some(({ indexes }) => indexes.some(({ second }) => second !== undefined));
+
+const columnsOf = ({ column, second }: DataIndex): string[] =>
+  second === undefined ? [column] : [column, second];
+
+function filterKind(t: DataTable, column: string): FilterKind | null {
+  const filter = t.filters.find((candidate) => candidate.column === column);
+  if (filter === undefined) return null;
+  return 'atMost' in filter ? 'range' : filter.oneOf.length === 1 ? '=' : 'in';
+}
+
+/** Whether the index has every column of its table that the query uses. */
+function covers(data: Dataset, t: DataTable, index: DataIndex): boolean {
+  const used = [
+    ...(data.select ?? []),
+    ...data.joins.flatMap(({ left, right }) => [left, right]),
+    ...(data.orderBy === null ? [] : [data.orderBy]),
+    ...t.filters.map(({ column }) => ({ table: t.name, column })),
+  ];
+  return used.every((ref) => ref.table !== t.name || columnsOf(index).includes(ref.column));
+}
+
+/** The index as a level file describes it: format 3 if any index has two columns. */
+function levelIndex(data: Dataset, t: DataTable, index: DataIndex): Index {
+  const { name, column, second } = index;
+  if (!hasTwoColumns(data)) return { name, column };
+  return {
+    name,
+    column,
+    ...(second === undefined
+      ? {}
+      : { second: { column: second, filters: [filterKind(t, column), filterKind(t, second)] } }),
+    covers: covers(data, t, index),
+  };
+}
+
+const changedIn = (t: DataTable, rows: readonly number[]): number =>
+  rows.filter((row) => t.changed?.includes(row) === true).length;
+
+/** An index scan's counts (ADR 0007, rule 9). */
+function measureIndex(data: Dataset, t: DataTable, index: DataIndex): IndexCardinality {
+  const { second, covers: covering } = levelIndex(data, t, index);
+  const entries = rowNumbers(t).filter((row) => passes(data, t.name, row, index.column));
+  const matched = entries.filter(
+    (row) => index.second === undefined || passes(data, t.name, row, index.second),
+  );
+  const [first = null, other = null] = second?.filters ?? [];
+  const skips = other !== null && (first === null || first === 'range');
+  return {
+    index: index.name,
+    matched: matched.length,
+    ...(covering === true ? { visits: changedIn(t, matched) } : {}),
+    ...(skips
+      ? {
+          skip: {
+            entries: entries.length,
+            groups: new Set(entries.map((row) => value(data, t.name, row, index.column))).size,
+          },
+        }
+      : {}),
+  };
+}
+
+type Predicates = readonly (readonly [ColumnRef, ColumnRef])[];
+
+/**
+ * The rows one lookup fetches for `tuple`: on each column of the index, its
+ * join predicate, or for an index on two columns its filters if it has none.
+ * Null if the index cannot look the rows up in one place (ADR 0007, rule 7).
+ */
+function lookUp(
+  data: Dataset,
+  t: DataTable,
+  index: DataIndex,
+  predicates: Predicates,
+): ((tuple: Tuple) => number[]) | null {
+  const on = (column: string) => predicates.find(([, right]) => right.column === column);
+  const columns = columnsOf(index);
+  if (columns.every((column) => on(column) === undefined)) return null;
+  if (on(index.column) === undefined && filterKind(t, index.column) !== '=') return null;
+  return (tuple) =>
+    rowNumbers(t).filter((row) =>
+      columns.every((column) => {
+        const predicate = on(column);
+        return predicate === undefined
+          ? passes(data, t.name, row, column)
+          : value(data, t.name, row, column) === valueAt(data, tuple, predicate[0]);
+      }),
+    );
+}
+
 /** The level's tables, as a level file describes them. */
 function levelTables(data: Dataset): Table[] {
   return data.tables.map((t) => ({
@@ -133,10 +246,16 @@ function levelTables(data: Dataset): Table[] {
     filter:
       t.filters.length === 0
         ? null
-        : t.filters.map(({ column, atMost: most }) => `${column} <= ${String(most)}`).join(' AND '),
+        : t.filters
+            .map((filter) =>
+              'atMost' in filter
+                ? `${filter.column} <= ${String(filter.atMost)}`
+                : `${filter.column} IN (${filter.oneOf.join(', ')})`,
+            )
+            .join(' AND '),
     storedOrder: t.storedOrder,
     columns: t.columns.map((name) => ({ name, type: 'integer', stats: null })),
-    indexes: t.indexes,
+    indexes: t.indexes.map((index) => levelIndex(data, t, index)),
   }));
 }
 
@@ -185,13 +304,16 @@ function streamKey(data: Dataset, need: Pick<NeededStop, 'order' | 'start'>, lev
   ];
 }
 
-function indexColumn(data: Dataset, scan: Scan & { access: 'index' }): string {
+function dataIndex(data: Dataset, scan: Scan & { access: 'index' }): DataIndex {
   const index = table(data, scan.table).indexes.find(({ name }) => name === scan.index);
   if (index === undefined) {
     throw new Error(`No index ${scan.index}`);
   }
-  return index.column;
+  return index;
 }
+
+const indexColumn = (data: Dataset, scan: Scan & { access: 'index' }): string =>
+  dataIndex(data, scan).column;
 
 /** One stop's counts, by ADR 0006's definitions (rule 8). */
 function measureStop(data: Dataset, level: Level, need: NeededStop, limit: number): Stop {
@@ -280,7 +402,7 @@ export function levelFrom(data: Dataset): Level {
   const sets = connectedSets({ tables, joins: data.joins });
   const placeholder: Plan = { first: { table: tables[0]?.name ?? '', access: 'seq' }, steps: [] };
   const base: Level = {
-    format: data.limit === undefined ? 1 : 2,
+    format: hasTwoColumns(data) ? 3 : data.limit === undefined ? 1 : 2,
     id: 'dataset',
     title: 'Dataset',
     story: ['Generated.'],
@@ -294,37 +416,28 @@ export function levelFrom(data: Dataset): Level {
       scans: data.tables.map((t) => ({
         table: t.name,
         filtered: rowNumbers(t).filter((row) => passes(data, t.name, row)).length,
-        indexes: t.indexes.map((index) => ({
-          index: index.name,
-          matched: rowNumbers(t).filter((row) => passes(data, t.name, row, index.column)).length,
-        })),
+        indexes: t.indexes.map((index) => measureIndex(data, t, index)),
       })),
       joins: sets
         .filter((set) => set.length > 1)
         .map((set) => ({ tables: set, rows: joinRows(data, set).length })),
-      // A lookup fetches the rows that match on its index's column alone.
       lookups: sets.flatMap((outer) =>
         data.tables.flatMap((t) => {
           const predicates = outer.includes(t.name)
             ? []
             : joinPredicates({ joins: data.joins }, outer, t.name);
-          return predicates.flatMap(([left, right]) =>
-            t.indexes
-              .filter((index) => index.column === right.column)
-              .map((index) => ({
-                outer,
-                index: index.name,
-                fetched: joinRows(data, outer).reduce(
-                  (sum, tuple) =>
-                    sum +
-                    rowNumbers(t).filter(
-                      (row) =>
-                        value(data, t.name, row, right.column) === valueAt(data, tuple, left),
-                    ).length,
-                  0,
-                ),
-              })),
-          );
+          return t.indexes.flatMap((index) => {
+            const find = lookUp(data, t, index, predicates);
+            if (find === null) return [];
+            const fetched = joinRows(data, outer).flatMap(find);
+            const visits = hasTwoColumns(data) && covers(data, t, index);
+            return {
+              outer,
+              index: index.name,
+              fetched: fetched.length,
+              ...(visits ? { visits: changedIn(t, fetched) } : {}),
+            };
+          });
         }),
       ),
       ...(data.limit === undefined ? {} : { stops: [] }),
@@ -395,8 +508,8 @@ class Orders {
     this.classes.push(merged);
   }
 
-  has(order: string | null, ref: ColumnRef): boolean {
-    return order !== null && this.of(order).includes(`${ref.table}.${ref.column}`);
+  has(order: readonly string[], ref: ColumnRef): boolean {
+    return order.some((one) => this.of(one).includes(`${ref.table}.${ref.column}`));
   }
 }
 
@@ -409,7 +522,11 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
   const orders = new Orders();
   const level = { joins: data.joins };
 
-  /** A scan of `scan`, in its access order, with the column its output is in order of. */
+  /** What a match costs: 1 from an index that covers the query, if its page is unchanged. */
+  const matchCost = (t: DataTable, index: DataIndex, row: number, visit: number): number =>
+    hasTwoColumns(data) && covers(data, t, index) && t.changed?.includes(row) !== true ? 1 : visit;
+
+  /** A scan of `scan`, in its access order, with the columns its output is in order of. */
   function scanOf(s: Scan) {
     const t = table(data, s.table);
     const charge = slots.add();
@@ -419,18 +536,46 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
         name: t.name,
         entries,
         charge,
-        order: t.storedOrder === null ? null : `${t.name}.${t.storedOrder}`,
+        order: t.storedOrder === null ? [] : [`${t.name}.${t.storedOrder}`],
       };
     }
-    const column = indexColumn(data, s);
-    const unit = t.storedOrder === column ? 1 : RANDOM_ACCESS;
-    const entries = rowNumbers(t)
-      .filter((row) => passes(data, t.name, row, column))
-      .sort((a, b) =>
-        compare([value(data, t.name, a, column), a], [value(data, t.name, b, column), b]),
-      )
-      .map((row) => ({ row, unit }));
-    return { name: t.name, entries, charge, order: `${t.name}.${column}` };
+    const index = dataIndex(data, s);
+    const columns = columnsOf(index);
+    const at = (row: number) => columns.map((column) => value(data, t.name, row, column));
+    const visit = t.storedOrder === index.column ? 1 : RANDOM_ACCESS;
+    // Walks the part of the index that the first column's filter leaves.
+    const walked = rowNumbers(t)
+      .filter((row) => passes(data, t.name, row, index.column))
+      .sort((a, b) => compare([...at(a), a], [...at(b), b]));
+    const matches = walked.filter((row) => columns.every((c) => passes(data, t.name, row, c)));
+    const kinds = columns.map((column) => filterKind(t, column));
+    if (kinds.length === 2 && kinds[1] !== null && kinds[0] !== '=' && kinds[0] !== 'in') {
+      // A skip scan looks up each new value of the first column, or reads on
+      // past every entry that does not match, whichever is cheaper.
+      let jumps = 0;
+      let readOn = 0;
+      let last: number | undefined;
+      for (const row of walked) {
+        const lead = value(data, t.name, row, index.column);
+        if (lead !== last) jumps += RANDOM_ACCESS;
+        if (!matches.includes(row)) readOn += 1;
+        last = lead;
+      }
+      charge(Math.min(jumps, readOn));
+    }
+    const ordered = kinds[0] === '=' ? columns : [index.column];
+    for (const column of ordered) {
+      const values = matches.map((row) => value(data, t.name, row, column));
+      if (values.some((v, i) => v < (values[i - 1] ?? v))) {
+        throw new Error(`An index scan of ${index.name} is not in order of ${column}`);
+      }
+    }
+    return {
+      name: t.name,
+      entries: matches.map((row) => ({ row, unit: matchCost(t, index, row, visit) })),
+      charge,
+      order: ordered.map((column) => `${t.name}.${column}`),
+    };
   }
 
   function* stream(source: ReturnType<typeof scanOf>): Generator<Tuple> {
@@ -472,26 +617,25 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
     const outer = top;
     const outerTables = [...tables];
     tables.push(name);
-    const on = ([l, r]: readonly [ColumnRef, ColumnRef], tuple: Tuple, row: number) =>
-      value(data, name, row, r.column) === valueAt(data, tuple, l);
-    const match = (tuple: Tuple, row: number) => predicates.every((p) => on(p, tuple, row));
+    const match = (tuple: Tuple, row: number) =>
+      predicates.every(([l, r]) => value(data, name, row, r.column) === valueAt(data, tuple, l));
 
     let join: Generator<Tuple>;
     if (step.join === 'indexNestedLoop') {
       const charge = slots.add();
       const t = table(data, name);
-      // The index finds the rows that match on its column; the other
-      // predicate is checked on each one it fetches.
-      const column = indexColumn(data, { table: name, access: 'index', index: step.index });
-      const used = predicates.find(([, r]) => r.column === column);
-      if (used === undefined) {
-        throw new Error(`${step.index} is not on a join column of ${name}`);
+      // The index finds the rows that match on its columns; anything else is
+      // checked on each one it fetches.
+      const index = dataIndex(data, { table: name, access: 'index', index: step.index });
+      const find = lookUp(data, t, index, predicates);
+      if (find === null) {
+        throw new Error(`${step.index} cannot look up the join columns of ${name}`);
       }
       join = (function* () {
         for (const tuple of outer) {
           charge(RANDOM_ACCESS);
-          for (const row of rowNumbers(t).filter((r) => on(used, tuple, r))) {
-            charge(RANDOM_ACCESS);
+          for (const row of find(tuple)) {
+            charge(matchCost(t, index, row, RANDOM_ACCESS));
             if (passes(data, name, row) && match(tuple, row)) {
               yield { ...tuple, [name]: row };
             }
@@ -549,7 +693,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
           }
           readTo(Infinity);
         })();
-        order = `${left.table}.${left.column}`;
+        order = [`${left.table}.${left.column}`];
       } else {
         const charge = slots.add();
         const isHash = step.join === 'hash';
@@ -574,7 +718,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
           }
         })();
         if (isHash) {
-          order = null;
+          order = [];
         }
       }
     }

@@ -120,6 +120,50 @@ describe('schema/level.schema.json', () => {
     });
   });
 
+  describe('format 3, for indexes on two columns', () => {
+    const twoColumns: unknown = JSON.parse(
+      readFileSync('tests/fixtures/two-column-index-level.json', 'utf8'),
+    );
+    type Json = Record<string, unknown>;
+    const changed = (edit: (level: Json, indexes: Json[]) => void): unknown => {
+      const level = structuredClone(twoColumns) as Json & { tables: { indexes: Json[] }[] };
+      edit(level, level.tables[0]?.indexes ?? []);
+      return level;
+    };
+    const second = { column: 'created_at', filters: ['=', null] };
+
+    it('accepts the hand-written example with two-column indexes', () => {
+      expect(validate(twoColumns), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it.each<[string, (level: Json, indexes: Json[]) => void]>([
+      ['two-column indexes in format 1', (level) => (level['format'] = 1)],
+      ['a limit in format 3', (level) => (level['limit'] = 10)],
+      ['format 3 with one-column indexes only', (_, indexes) => indexes.splice(1)],
+      [
+        'an index that does not say whether it covers the query',
+        (_, indexes) => Reflect.deleteProperty(indexes[0] ?? {}, 'covers'),
+      ],
+      [
+        'an unknown kind of filter',
+        (_, indexes) =>
+          Object.assign(indexes[1] ?? {}, { second: { ...second, filters: ['<', null] } }),
+      ],
+      [
+        'a filter for one column of two',
+        (_, indexes) => Object.assign(indexes[1] ?? {}, { second: { ...second, filters: ['='] } }),
+      ],
+    ])('rejects %s', (_, edit) => {
+      expect(validate(changed(edit))).toBe(false);
+    });
+
+    it('rejects covers in format 1', () => {
+      const level = structuredClone(example) as { tables: { indexes: Json[] }[] };
+      Object.assign(level.tables[0]?.indexes[0] ?? {}, { covers: true });
+      expect(validate(level)).toBe(false);
+    });
+  });
+
   it('accepts each kind of lock', () => {
     const locks = [
       { kind: 'joinOrder', tables: ['authors', 'books'] },

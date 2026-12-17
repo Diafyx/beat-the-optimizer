@@ -1,5 +1,5 @@
 /**
- * Types for a level file, matching schema/level.schema.json (formats 1 and 2).
+ * Types for a level file, matching schema/level.schema.json (formats 1 to 3).
  * docs/level-format.md explains each field.
  */
 
@@ -24,9 +24,22 @@ export interface Column {
   readonly stats: ColumnStats | null;
 }
 
+/** How the query filters a column: to one value, to a list of them, or to a range. */
+export type FilterKind = '=' | 'in' | 'range';
+
+/** A B-tree index on one column, or in format 3 on one or two (ADR 0007). */
 export interface Index {
   readonly name: string;
+  /** Its only column, or its first. */
   readonly column: string;
+  /** Format 3 only: the second column. */
+  readonly second?: {
+    readonly column: string;
+    /** The query's filter on the first column, then on the second; null for none. */
+    readonly filters: readonly [FilterKind | null, FilterKind | null];
+  };
+  /** Format 3 only: it has every column of its table that the query uses. */
+  readonly covers?: boolean;
 }
 
 export interface Table {
@@ -66,10 +79,19 @@ export type Lock =
   | { readonly kind: 'joinMethod'; readonly method: JoinMethod }
   | { readonly kind: 'access'; readonly scan: Scan };
 
+export interface IndexCardinality {
+  readonly index: string;
+  readonly matched: number;
+  /** An index that covers the query: the matches on pages changed since VACUUM. */
+  readonly visits?: number;
+  /** A skip scan: the entries its first column's filter leaves, and their different values. */
+  readonly skip?: { readonly entries: number; readonly groups: number };
+}
+
 export interface ScanCardinality {
   readonly table: string;
   readonly filtered: number;
-  readonly indexes: readonly { readonly index: string; readonly matched: number }[];
+  readonly indexes: readonly IndexCardinality[];
 }
 
 export interface JoinCardinality {
@@ -81,6 +103,8 @@ export interface LookupCardinality {
   readonly outer: readonly string[];
   readonly index: string;
   readonly fetched: number;
+  /** An index that covers the query: the fetched rows on pages changed since VACUUM. */
+  readonly visits?: number;
 }
 
 /**
@@ -177,8 +201,8 @@ export interface Scoring {
 }
 
 export interface Level {
-  /** 2 when the query has a LIMIT, else 1. */
-  readonly format: 1 | 2;
+  /** 3 when an index has two columns, 2 when the query has a LIMIT, else 1. */
+  readonly format: 1 | 2 | 3;
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];

@@ -47,6 +47,16 @@
         <li>
           an index scan costs 4 per matched row, or 1 when the table is stored in the index's order;
         </li>
+        <li>
+          an index-only scan, in a level with an index on two columns, costs 1 per matched row, and
+          as much as an index scan for a row on a page that changed since the last
+          <code>VACUUM</code>;
+        </li>
+        <li>
+          a skip scan, which uses the second column of an index without one value for the first,
+          also pays 4 for each value of the first column, or 1 for each entry it reads past,
+          whichever is less;
+        </li>
         <li>a hash join or a merge join costs the rows of both inputs;</li>
         <li>a nested loop costs the rows of one input times the rows of the other;</li>
         <li>an index nested loop costs 4 per outer row and 4 per row it fetches;</li>
@@ -89,9 +99,8 @@
           plan is the same on every run.
         </li>
         <li>
-          <code>EXPLAIN</code> records the plan PostgreSQL chose. A bitmap heap scan or an
-          index-only scan counts as an index scan on the same index, and a hash, materialize or
-          memoize step belongs to its join.
+          <code>EXPLAIN</code> records the plan PostgreSQL chose. A bitmap heap scan counts as an
+          index scan on the same index, and a hash, materialize or memoize step belongs to its join.
         </li>
         <li>
           The game then scores that plan with its own rules, on the true row counts, like yours.
