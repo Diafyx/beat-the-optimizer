@@ -56,6 +56,8 @@ export const LEVEL_IDS = [
   'the-error-grows',
   'a-small-country',
   'country-and-city',
+  // Added for puzzle #42 (#178).
+  'in-the-archive',
 ] as const;
 
 export type LevelLoader = () => Promise<Level>;

@@ -1,0 +1,283 @@
+{
+  "format": 1,
+  "id": "in-the-archive",
+  "title": "In the archive",
+  "story": [
+    "Support wants every message from a courier on an open ticket, with the amount of the order it is about and the agent who handles it. Only orders that are still in the orders table count.",
+    "There are 100,000 tickets, and a million messages stored in no particular order. A ticket can be about any of the 5 million orders the shop ever took. But older orders moved to an archive, and the orders table keeps only the newest 100,000."
+  ],
+  "sql": "SELECT agents.name, orders.amount, messages.message_id\nFROM agents\nJOIN tickets ON tickets.agent_id = agents.agent_id\nJOIN orders ON orders.order_id = tickets.order_id\nJOIN messages ON messages.ticket_id = tickets.ticket_id\nWHERE tickets.status = 'open'\n  AND messages.sender = 'courier'",
+  "tables": [
+    {
+      "name": "agents",
+      "rows": 50,
+      "filter": null,
+      "storedOrder": "agent_id",
+      "columns": [
+        { "name": "agent_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "agents_pkey", "column": "agent_id" }]
+    },
+    {
+      "name": "orders",
+      "rows": 100000,
+      "filter": null,
+      "storedOrder": "order_id",
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "orders_pkey", "column": "order_id" }]
+    },
+    {
+      "name": "tickets",
+      "rows": 100000,
+      "filter": "status = 'open'",
+      "storedOrder": "ticket_id",
+      "columns": [
+        { "name": "ticket_id", "type": "integer", "stats": null },
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "agent_id", "type": "integer", "stats": null },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              { "value": "closed", "frequency": 0.98 },
+              { "value": "open", "frequency": 0.02 }
+            ],
+            "histogram": [],
+            "correlation": 0.96080977
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "tickets_pkey", "column": "ticket_id" },
+        { "name": "tickets_status_idx", "column": "status" }
+      ]
+    },
+    {
+      "name": "messages",
+      "rows": 1000000,
+      "filter": "sender = 'courier'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "message_id", "type": "integer", "stats": null },
+        { "name": "ticket_id", "type": "integer", "stats": null },
+        {
+          "name": "sender",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "customer", "frequency": 0.58 },
+              { "value": "agent", "frequency": 0.4 },
+              { "value": "courier", "frequency": 0.02 }
+            ],
+            "histogram": [],
+            "correlation": 0.49767223
+          }
+        }
+      ],
+      "indexes": [
+        { "name": "messages_pkey", "column": "message_id" },
+        { "name": "messages_ticket_id_idx", "column": "ticket_id" }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "agents", "column": "agent_id" },
+      "right": { "table": "tickets", "column": "agent_id" }
+    },
+    {
+      "left": { "table": "orders", "column": "order_id" },
+      "right": { "table": "tickets", "column": "order_id" }
+    },
+    {
+      "left": { "table": "tickets", "column": "ticket_id" },
+      "right": { "table": "messages", "column": "ticket_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      { "table": "agents", "filtered": 50, "indexes": [{ "index": "agents_pkey", "matched": 50 }] },
+      {
+        "table": "orders",
+        "filtered": 100000,
+        "indexes": [{ "index": "orders_pkey", "matched": 100000 }]
+      },
+      {
+        "table": "tickets",
+        "filtered": 2000,
+        "indexes": [
+          { "index": "tickets_pkey", "matched": 100000 },
+          { "index": "tickets_status_idx", "matched": 2000 }
+        ]
+      },
+      {
+        "table": "messages",
+        "filtered": 20000,
+        "indexes": [
+          { "index": "messages_pkey", "matched": 1000000 },
+          { "index": "messages_ticket_id_idx", "matched": 1000000 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["agents", "tickets"], "rows": 2000 },
+      { "tables": ["orders", "tickets"], "rows": 46 },
+      { "tables": ["agents", "orders", "tickets"], "rows": 46 },
+      { "tables": ["tickets", "messages"], "rows": 437 },
+      { "tables": ["agents", "tickets", "messages"], "rows": 437 },
+      { "tables": ["orders", "tickets", "messages"], "rows": 17 },
+      { "tables": ["agents", "orders", "tickets", "messages"], "rows": 17 }
+    ],
+    "lookups": [
+      { "outer": ["tickets"], "index": "agents_pkey", "fetched": 2000 },
+      { "outer": ["tickets"], "index": "orders_pkey", "fetched": 46 },
+      { "outer": ["tickets"], "index": "messages_ticket_id_idx", "fetched": 19662 },
+      { "outer": ["agents", "tickets"], "index": "orders_pkey", "fetched": 46 },
+      { "outer": ["agents", "tickets"], "index": "messages_ticket_id_idx", "fetched": 19662 },
+      { "outer": ["orders", "tickets"], "index": "agents_pkey", "fetched": 46 },
+      { "outer": ["orders", "tickets"], "index": "messages_ticket_id_idx", "fetched": 457 },
+      {
+        "outer": ["agents", "orders", "tickets"],
+        "index": "messages_ticket_id_idx",
+        "fetched": 457
+      },
+      { "outer": ["messages"], "index": "tickets_pkey", "fetched": 20000 },
+      { "outer": ["tickets", "messages"], "index": "agents_pkey", "fetched": 437 },
+      { "outer": ["tickets", "messages"], "index": "orders_pkey", "fetched": 17 },
+      { "outer": ["agents", "tickets", "messages"], "index": "orders_pkey", "fetched": 17 },
+      { "outer": ["orders", "tickets", "messages"], "index": "agents_pkey", "fetched": 17 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "messages", "access": "seq" },
+      "steps": [
+        {
+          "join": "hash",
+          "scan": { "table": "tickets", "access": "index", "index": "tickets_status_idx" }
+        },
+        { "join": "hash", "scan": { "table": "agents", "access": "seq" } },
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_pkey" }
+      ]
+    },
+    "explain": {
+      "nodeType": "Nested Loop",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 400,
+      "estimatedCost": 19551.23,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 400,
+          "estimatedCost": 18835.23,
+          "children": [
+            {
+              "nodeType": "Hash Join",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 400,
+              "estimatedCost": 18831.96,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "messages",
+                  "index": null,
+                  "estimatedRows": 20000,
+                  "estimatedCost": 18484,
+                  "children": []
+                },
+                {
+                  "nodeType": "Hash",
+                  "relation": null,
+                  "index": null,
+                  "estimatedRows": 2000,
+                  "estimatedCost": 270.46,
+                  "children": [
+                    {
+                      "nodeType": "Index Scan",
+                      "relation": "tickets",
+                      "index": "tickets_status_idx",
+                      "estimatedRows": 2000,
+                      "estimatedCost": 270.46,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50,
+              "estimatedCost": 1.5,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "agents",
+                  "index": null,
+                  "estimatedRows": 50,
+                  "estimatedCost": 1.5,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "nodeType": "Index Scan",
+          "relation": "orders",
+          "index": "orders_pkey",
+          "estimatedRows": 1,
+          "estimatedCost": 1.79,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 18393,
+    "optimizer": 1033244,
+    "bestPlan": {
+      "first": { "table": "tickets", "access": "index", "index": "tickets_status_idx" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_pkey" },
+        { "join": "indexNestedLoop", "table": "messages", "index": "messages_ticket_id_idx" },
+        { "join": "hash", "scan": { "table": "agents", "access": "seq" } }
+      ]
+    }
+  },
+  "explanation": [
+    "Every order_id in orders is different, so PostgreSQL assumed that every ticket would find its order there. It expected 400 rows before the join with orders and 400 after it: a join that removes nothing can wait, so it left orders for last. It read all 1,000,000 messages and hashed the 20,000 from couriers with the 2,000 open tickets, and the plan costs 1,033,244.",
+    "But only 46 of the 2,000 open tickets are about an order that is still in the table. Read the open tickets through tickets_status_idx, 4 × 2,000 = 8,000, and look up their orders first, through orders_pkey, 4 × (2,000 + 46) = 8,184. Then only 46 tickets need their messages, through messages_ticket_id_idx, 4 × (46 + 457) = 2,012. With the agents hashed last, the plan costs 18,393, for 17 rows.",
+    "A join can remove rows just as a filter does, but PostgreSQL keeps no statistics on how many keys find a match. It does keep them on tickets.order_id. Add the filter tickets.order_id >= 4900001, the oldest order still in the table, and it expects about 40 tickets instead of 2,000."
+  ]
+}
