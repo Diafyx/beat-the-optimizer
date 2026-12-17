@@ -1,0 +1,157 @@
+{
+  "format": 3,
+  "id": "example-refund-dates",
+  "title": "The refund dates",
+  "story": [
+    "A hand-written example of a level with two-column indexes, from docs/cost-model.md. It is not one of the game's levels.",
+    "Finance wants the date of every refund, in order."
+  ],
+  "sql": "SELECT created_at FROM orders WHERE status = 'refunded' ORDER BY created_at",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "status = 'refunded'",
+      "storedOrder": null,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "integer",
+          "stats": null
+        },
+        {
+          "name": "created_at",
+          "type": "date",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 365,
+            "mostCommon": [],
+            "histogram": ["2026-01-01", "2026-07-01", "2026-12-31"],
+            "correlation": 0.01
+          }
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              {
+                "value": "shipped",
+                "frequency": 0.9
+              },
+              {
+                "value": "cancelled",
+                "frequency": 0.098
+              },
+              {
+                "value": "refunded",
+                "frequency": 0.002
+              }
+            ],
+            "histogram": [],
+            "correlation": 0.8
+          }
+        }
+      ],
+      "indexes": [
+        {
+          "name": "orders_status_idx",
+          "column": "status",
+          "covers": false
+        },
+        {
+          "name": "orders_status_created_at_idx",
+          "column": "status",
+          "second": {
+            "column": "created_at",
+            "filters": ["=", null]
+          },
+          "covers": true
+        },
+        {
+          "name": "orders_created_at_status_idx",
+          "column": "created_at",
+          "second": {
+            "column": "status",
+            "filters": [null, "="]
+          },
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": {
+    "table": "orders",
+    "column": "created_at"
+  },
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 2000,
+        "indexes": [
+          {
+            "index": "orders_status_idx",
+            "matched": 2000
+          },
+          {
+            "index": "orders_status_created_at_idx",
+            "matched": 2000,
+            "visits": 0
+          },
+          {
+            "index": "orders_created_at_status_idx",
+            "matched": 2000,
+            "visits": 0,
+            "skip": {
+              "entries": 1000000,
+              "groups": 365
+            }
+          }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": []
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {},
+    "plan": {
+      "first": {
+        "table": "orders",
+        "access": "index",
+        "index": "orders_created_at_status_idx"
+      },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Index Only Scan",
+      "relation": "orders",
+      "index": "orders_created_at_status_idx",
+      "estimatedRows": 2000,
+      "estimatedCost": 1650.4,
+      "children": []
+    }
+  },
+  "costs": {
+    "best": 2000,
+    "optimizer": 3460,
+    "bestPlan": {
+      "first": {
+        "table": "orders",
+        "access": "index",
+        "index": "orders_status_created_at_idx"
+      },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "The plan jumped to each of the 365 dates in orders_created_at_status_idx and looked for refunds there, 4 × 365 = 1,460, then read the 2,000 it found.",
+    "In orders_status_created_at_idx the refunds sit next to each other, already in date order, so reading them costs 2,000."
+  ]
+}

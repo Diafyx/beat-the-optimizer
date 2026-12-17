@@ -4,6 +4,7 @@
  * most four tables, so enumerating it is cheap and the best plan is exact.
  */
 import { joinPredicates, planCost, type PlanCost } from './cost.ts';
+import { canLookUp } from './indexes.ts';
 import type { Level, Lock, Plan, Scan, ScoredTable, Scoring, Step } from './level.ts';
 
 /** The table each part of a plan reads, in join order. */
@@ -28,8 +29,8 @@ function scans(table: ScoredTable): Scan[] {
 
 /**
  * Every way to join `table` to `joined`: hash, nested loop and merge join
- * with each scan of it, then an index nested loop through each index on one
- * of its join columns. None if no predicate joins it to `joined`.
+ * with each scan of it, then an index nested loop through each index that can
+ * look up its join columns. None if no predicate joins it to `joined`.
  */
 function steps(level: Scoring, joined: readonly string[], table: ScoredTable): Step[] {
   const columns = joinPredicates(level, joined, table.name).map(([, column]) => column.column);
@@ -41,7 +42,7 @@ function steps(level: Scoring, joined: readonly string[], table: ScoredTable): S
       scans(table).map((scan): Step => ({ join, scan })),
     ),
     ...table.indexes
-      .filter((index) => columns.includes(index.column))
+      .filter((index) => canLookUp(index, columns))
       .map((index): Step => ({ join: 'indexNestedLoop', table: table.name, index: index.name })),
   ];
 }

@@ -3,6 +3,7 @@
  * cannot express. The level must already match the schema.
  */
 import { joinPredicates, planCost } from './cost.ts';
+import { canLookUp, indexColumns, isSkipScan, noLookUp } from './indexes.ts';
 import type { ColumnRef, ExplainNode, Level, Plan, Scan, Stop, Table } from './level.ts';
 import { allowedByLocks, bestPlan, joinOrder } from './plans.ts';
 import { neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
@@ -92,6 +93,11 @@ class Validator {
         this.add(1, `The column ${table.name}.${name} is defined more than once`);
       }
     }
+    for (const index of this.level.tables.flatMap((table) => table.indexes)) {
+      if (index.second?.column === index.column) {
+        this.add(1, `The index ${index.name} has the column ${index.column} twice`);
+      }
+    }
     const indexes = this.level.tables.flatMap((table) => table.indexes.map(({ name }) => name));
     for (const name of repeated(indexes)) {
       this.add(1, `The index ${name} is defined more than once`);
@@ -113,7 +119,9 @@ class Validator {
         });
       }
       for (const index of table.indexes) {
-        column(`The index ${index.name}`, { table: table.name, column: index.column });
+        for (const name of indexColumns(index)) {
+          column(`The index ${index.name}`, { table: table.name, column: name });
+        }
       }
     }
     for (const { left, right } of this.level.joins) {
@@ -204,7 +212,7 @@ class Validator {
           ? []
           : joinPredicates(this.level, outer, table.name).map(([, column]) => column.column);
         return table.indexes
-          .filter((index) => columns.includes(index.column))
+          .filter((index) => canLookUp(index, columns))
           .map((index) => `${index.name} after ${setKey(outer)}`);
       }),
     );
@@ -230,6 +238,79 @@ class Validator {
       lookups,
       cardinalities.lookups.map(({ outer, index }) => `${index} after ${setKey(outer)}`),
     );
+  }
+
+  /**
+   * Rule 10, for indexes on two columns: what the level says about an index
+   * fits the query, and an index has the counts that its reading needs, each
+   * within its bounds. Needs rules 1 to 4.
+   */
+  indexes(): void {
+    const { tables, joins, orderBy, cardinalities } = this.level;
+    const used = [
+      ...joins.flatMap(({ left, right }) => [left, right]),
+      ...(orderBy === null ? [] : [orderBy]),
+    ];
+    const atMost = (where: string, what: string, value: number, most: number): void => {
+      if (value > most) {
+        this.add(10, `${where} has more ${what}: ${String(value)}, above ${String(most)}`);
+      }
+    };
+    /** `visits`, present exactly when the index covers the query, and at most `read`. */
+    const visits = (where: string, covers: boolean, value: number | undefined, read: number) => {
+      if (covers !== (value !== undefined)) {
+        this.add(
+          10,
+          covers
+            ? `${where} has no visits, but the index covers the query`
+            : `${where} has visits, but the index does not cover the query`,
+        );
+      } else if (value !== undefined) {
+        atMost(where, 'visits than rows read', value, read);
+      }
+    };
+    for (const table of tables) {
+      for (const index of table.indexes) {
+        const covers = index.covers === true;
+        for (const ref of used) {
+          if (covers && ref.table === table.name && !indexColumns(index).includes(ref.column)) {
+            this.add(
+              10,
+              `The index ${index.name} does not cover the query, which uses ${key(ref)}`,
+            );
+          }
+        }
+        if (table.filter === null && index.second?.filters.some((kind) => kind !== null) === true) {
+          this.add(10, `The index ${index.name} has a filter, but ${table.name} has none`);
+        }
+        for (const { index: name, matched, visits: scanned, skip } of cardinalities.scans.flatMap(
+          (scan) => scan.indexes,
+        )) {
+          if (name !== index.name) continue;
+          const where = `The scan count of ${name}`;
+          visits(where, covers, scanned, matched);
+          if (isSkipScan(index) !== (skip !== undefined)) {
+            this.add(
+              10,
+              skip === undefined
+                ? `${where} has no skip counts, but the query skips through the index`
+                : `${where} has skip counts, but the query does not skip through the index`,
+            );
+          } else if (skip !== undefined) {
+            atMost(where, 'entries than table rows', skip.entries, table.rows);
+            atMost(where, 'matches than entries', matched, skip.entries);
+            atMost(where, 'groups than entries', skip.groups, skip.entries);
+            if (skip.groups === 0 && skip.entries > 0) {
+              this.add(10, `${where} has entries but no groups`);
+            }
+          }
+        }
+        for (const { outer, index: name, fetched, visits: looked } of cardinalities.lookups) {
+          if (name !== index.name) continue;
+          visits(`The lookup count of ${name} after ${setKey(outer)}`, covers, looked, fetched);
+        }
+      }
+    }
   }
 
   private entries(field: string, expected: readonly string[], actual: readonly string[]): void {
@@ -395,7 +476,7 @@ class Validator {
         fail(`joins ${table} twice`);
         continue;
       }
-      const columns = joinPredicates(this.level, joined, table).map(([, column]) => column);
+      const columns = joinPredicates(this.level, joined, table).map(([, column]) => column.column);
       if (columns.length === 0) {
         fail(`joins ${table} without a join predicate to ${joined.join(', ')}`);
       }
@@ -405,10 +486,8 @@ class Validator {
         const index = this.table(table)?.indexes.find(({ name }) => name === step.index);
         if (index === undefined) {
           fail(`looks up ${table} through ${step.index}, which is not an index on ${table}`);
-        } else if (columns.length > 0 && !columns.some(({ column }) => column === index.column)) {
-          fail(
-            `looks up ${table} through ${index.name}, which is on ${table}.${index.column}, not on the join column ${columns.map(key).join(' or ')}`,
-          );
+        } else if (columns.length > 0 && !canLookUp(index, columns)) {
+          fail(`looks up ${table} through ${index.name}, which ${noLookUp(table, index, columns)}`);
         }
       }
       joined.push(table);
@@ -498,6 +577,7 @@ export function validateLevel(level: Level): LevelError[] {
   validator.cardinalities();
   if (validator.errors.length === 0) {
     validator.stops();
+    validator.indexes();
   }
   validator.plan('optimizer.plan', level.optimizer.plan);
   validator.plan('costs.bestPlan', level.costs.bestPlan);

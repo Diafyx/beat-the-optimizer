@@ -1,14 +1,16 @@
 /**
- * The "rows touched" cost model from docs/cost-model.md, ADR 0002 and, for a
- * query with a LIMIT, ADR 0006.
+ * The "rows touched" cost model from docs/cost-model.md, ADR 0002, for a
+ * query with a LIMIT ADR 0006, and for indexes on two columns ADR 0007.
  *
  * planCost scores one plan from the level's true cardinalities and returns the
  * cost of every operator, so the game can show the breakdown. It checks only
  * what it needs to compute the cost; full plan validation is separate.
  */
+import { canLookUp, isSkipScan, noLookUp, scanOrder } from './indexes.ts';
 import type {
   ColumnRef,
   Index,
+  IndexCardinality,
   JoinMethod,
   Level,
   Plan,
@@ -45,6 +47,10 @@ export type Operator = (
       readonly index: string;
       /** The table is stored in the index's order, so the lookups read in order. */
       readonly inOrder: boolean;
+      /** It skips from one value of the index's first column to the next (ADR 0007, rule 3). */
+      readonly skips?: true;
+      /** The index has every column needed, so it visits the table only where it must (rule 5). */
+      readonly indexOnly?: true;
       readonly rows: number;
       readonly cost: number;
     }
@@ -53,6 +59,8 @@ export type Operator = (
       readonly method: JoinMethod;
       /** The tables joined so far, including this step's table. */
       readonly tables: readonly string[];
+      /** An index nested loop whose index has every column needed (ADR 0007, rule 7). */
+      readonly indexOnly?: true;
       readonly rows: number;
       readonly cost: number;
     }
@@ -149,9 +157,9 @@ interface ScanShape {
   readonly table: ScoredTable;
   /** An index scan's index; null for a seq scan. */
   readonly index: Index | null;
-  /** The column the output is in order of, or null. */
-  readonly order: string | null;
-  /** An index scan's column; null for a seq scan. */
+  /** The columns the output is in order of; none if it has no order. */
+  readonly order: readonly string[];
+  /** An index scan's first column; null for a seq scan. */
   readonly indexColumn: ColumnRef | null;
 }
 
@@ -174,7 +182,11 @@ type StepShape = {
   /** A merge join whose inner scan is not in order of its join column. */
   readonly sortRight: boolean;
 } & (
-  | { readonly lookup: true; readonly step: Step & { readonly join: 'indexNestedLoop' } }
+  | {
+      readonly lookup: true;
+      readonly step: Step & { readonly join: 'indexNestedLoop' };
+      readonly index: Index;
+    }
   | {
       readonly lookup: false;
       readonly step: Step & { readonly join: 'hash' | 'nestedLoop' | 'merge' };
@@ -296,22 +308,19 @@ class PlanCoster {
       const common = { table, left, right, outer, joined: [...tables] };
 
       if (step.join === 'indexNestedLoop') {
-        // The lookup uses the predicate on the index's column; any other
+        // The lookup uses the predicates on the index's columns; any other
         // predicate of the join is checked on the rows it fetches, at no cost.
         const index = this.index(this.table(table), step.index);
-        const used = predicates.find(([, column]) => column.column === index.column);
-        if (used === undefined) {
-          const columns = predicates.map(([, column]) => key(column)).join(' or ');
-          throw new Error(
-            `The index ${index.name} is on ${table}.${index.column}, not on the join column ${columns}`,
-          );
+        const columns = predicates.map(([, column]) => column.column);
+        if (!canLookUp(index, columns)) {
+          throw new Error(`The index ${index.name} ${noLookUp(table, index, columns)}`);
         }
+        // Only a stream reads these, and a level with a LIMIT joins on one column.
         steps.push({
           ...common,
-          left: used[0],
-          right: used[1],
           lookup: true,
           step,
+          index,
           sortLeft: false,
           sortRight: false,
         });
@@ -321,9 +330,9 @@ class PlanCoster {
         const sortLeft = merge && !this.inOrder(order, left);
         const sortRight = merge && !this.inOrder(scan.order, right);
         if (step.join === 'hash') {
-          order = null;
+          order = [];
         } else if (merge) {
-          order = key(left);
+          order = [key(left)];
         }
         steps.push({ ...common, lookup: false, step, scan, sortLeft, sortRight });
       }
@@ -369,22 +378,27 @@ class PlanCoster {
       const outerRows = counts === null ? rows : counts.outerRows;
       const output = counts === null ? this.joinRows(joined) : counts.output;
       let joinCost: number;
+      let indexOnly = false;
 
       if (shaped.lookup) {
         const { step } = shaped;
-        const fetched =
-          counts === null
-            ? find(
-                this.level.cardinalities.lookups,
-                (entry) => entry.index === step.index && sameSet(entry.outer, shaped.outer),
-                `lookup cardinality for ${step.index}`,
-              ).fetched
-            : find(
-                counts.step.fetched,
-                (entry) => entry.index === step.index,
-                `stop count for ${step.index}`,
-              ).fetched;
-        joinCost = RANDOM_ACCESS * (outerRows + fetched);
+        indexOnly = shaped.index.covers === true;
+        if (counts === null) {
+          const entry = find(
+            this.level.cardinalities.lookups,
+            (entry) => entry.index === step.index && sameSet(entry.outer, shaped.outer),
+            `lookup cardinality for ${step.index}`,
+          );
+          const visits = visited(shaped.index, entry.fetched, entry.visits);
+          joinCost = RANDOM_ACCESS * (outerRows + visits) + (entry.fetched - visits);
+        } else {
+          const { fetched } = find(
+            counts.step.fetched,
+            (entry) => entry.index === step.index,
+            `stop count for ${step.index}`,
+          );
+          joinCost = RANDOM_ACCESS * (outerRows + fetched);
+        }
       } else {
         const { step } = shaped;
         const inner = this.counted(shaped.scan);
@@ -408,6 +422,7 @@ class PlanCoster {
         tables: joined,
         rows: output,
         cost: joinCost,
+        ...(indexOnly ? { indexOnly } : {}),
         ...mark,
       });
       this.push({ kind: 'joinOutput', tables: joined, rows: output, cost: output, ...mark });
@@ -501,8 +516,8 @@ class PlanCoster {
     }
   }
 
-  private inOrder(order: string | null, column: ColumnRef): boolean {
-    return order !== null && this.equal.of(order).has(key(column));
+  private inOrder(order: readonly string[], column: ColumnRef): boolean {
+    return order.some((one) => this.equal.of(one).has(key(column)));
   }
 
   private table(name: string): ScoredTable {
@@ -532,14 +547,14 @@ class PlanCoster {
   private scan(scan: Scan): ScanShape {
     const table = this.table(scan.table);
     if (scan.access === 'seq') {
-      const order = table.storedOrder === null ? null : `${table.name}.${table.storedOrder}`;
+      const order = table.storedOrder === null ? [] : [`${table.name}.${table.storedOrder}`];
       return { table, index: null, order, indexColumn: null };
     }
     const index = this.index(table, scan.index);
     return {
       table,
       index,
-      order: `${table.name}.${index.column}`,
+      order: scanOrder(index).map((column) => `${table.name}.${column}`),
       indexColumn: { table: table.name, column: index.column },
     };
   }
@@ -555,11 +570,14 @@ class PlanCoster {
     if (index === null) {
       return { operator: { kind: 'seqScan', table: table.name, rows, cost: table.rows }, rows };
     }
-    const matched = find(
+    const counts = find(
       cardinality.indexes,
       (entry) => entry.index === index.name,
       `index cardinality for ${index.name}`,
-    ).matched;
+    );
+    const { matched } = counts;
+    const skips = isSkipScan(index);
+    const visits = visited(index, matched, counts.visits);
     const inOrder = table.storedOrder === index.column;
     return {
       operator: {
@@ -567,12 +585,43 @@ class PlanCoster {
         table: table.name,
         index: index.name,
         inOrder,
+        ...(skips ? { skips } : {}),
+        ...(index.covers === true ? { indexOnly: true } : {}),
         rows,
-        cost: (inOrder ? 1 : RANDOM_ACCESS) * matched,
+        cost:
+          (skips ? skipCost(index, matched, counts.skip) : 0) +
+          (matched - visits) +
+          (inOrder ? 1 : RANDOM_ACCESS) * visits,
       },
       rows,
     };
   }
+}
+
+/**
+ * How many of the `read` rows need a visit to the table (ADR 0007, rule 5):
+ * all of them, unless the index has every column the query needs.
+ */
+function visited(index: Index, read: number, visits: number | undefined): number {
+  if (index.covers !== true) {
+    return read;
+  }
+  if (visits === undefined) {
+    throw new Error(`The level has no count of the table visits through ${index.name}`);
+  }
+  return visits;
+}
+
+/**
+ * What a skip scan pays to find its matches (ADR 0007, rule 3): one lookup for
+ * each value of the first column, or reading past every entry that does not
+ * match, whichever is cheaper.
+ */
+function skipCost(index: Index, matched: number, skip: IndexCardinality['skip']): number {
+  if (skip === undefined) {
+    throw new Error(`The level has no skip scan counts for ${index.name}`);
+  }
+  return Math.min(RANDOM_ACCESS * skip.groups, skip.entries - matched);
 }
 
 /** A scan that stopped after reading `read` rows or index matches, returning `rows`. */

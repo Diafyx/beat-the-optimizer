@@ -277,8 +277,9 @@ An index on `(a, b)` is sorted by `a`, then by `b` within each value of `a`.
 [ADR 0007](adr/0007-score-two-column-indexes.md) decides these rules and
 explains why each matches PostgreSQL 18. They apply only to a level where some
 index has two columns, and they change no constant, so every other level costs
-exactly what the rules above say. The engine does not apply them yet, so no
-level has a two-column index until it does.
+exactly what the rules above say. `planCost` applies them too, and the worked
+example below is one of its tests
+([`tests/fixtures/two-column-index-level.json`](../tests/fixtures/two-column-index-level.json)).
 
 A plan has one index scan for each index. The query decides how it is read, so
 a skip scan and an index-only scan are not choices of their own.
