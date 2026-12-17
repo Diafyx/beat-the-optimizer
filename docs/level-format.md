@@ -189,7 +189,8 @@ that value included:
 
 `neededStops` in [`src/engine/stops.ts`](../src/engine/stops.ts) lists the
 stops a level needs and what each count can be at most. ADR 0006 (rule 8) says
-how each count is measured; the authoring pipeline does not measure them yet.
+how each count is measured, and
+[`authoring/counts.ts`](../authoring/counts.ts) measures them.
 
 ### Indexes on two columns
 
@@ -198,7 +199,9 @@ columns is scored, and
 [cost-model.md](cost-model.md#indexes-on-two-columns) has the rules. Format 3
 adds what they need, and has no `LIMIT`.
 [`tests/fixtures/two-column-index-level.json`](../tests/fixtures/two-column-index-level.json)
-is a hand-written example.
+is a hand-written example, and
+[`authoring/fixtures/two-column-index-level.json`](../authoring/fixtures/two-column-index-level.json)
+is one that the authoring pipeline wrote.
 
 An index has two more fields. They follow from the query, so they give nothing
 away, and the app can say how an index will be read before the player runs a
@@ -236,7 +239,7 @@ The counts in `cardinalities` use both columns:
 A two-column index has a `lookups` entry when its first column has a join
 predicate or the filter `"="`, and at least one of its columns has a join
 predicate. A one-column index is looked up by its join predicate only, as in
-the other formats. The authoring pipeline does not write format 3 yet.
+the other formats.
 
 ### Optimizer
 
@@ -265,6 +268,12 @@ into the plan space; `explain` keeps every node.
 | Sort, Incremental Sort                                    | Dropped: the cost model adds sorts where they are needed                                                                                               |
 | Limit                                                     | Dropped at the top of the plan of a query with a `LIMIT`; anywhere else, authoring fails                                                               |
 | BitmapAnd, BitmapOr, Gather, Gather Merge, any other node | Authoring fails, naming the node                                                                                                                       |
+
+A skip scan is an Index Scan or an Index Only Scan in `EXPLAIN`, so it maps like
+any other. In every format, authoring fails if PostgreSQL reads an index
+differently from how the level scores it: an Index Only Scan of an index without
+`covers: true`, or anything else on one with it
+([ADR 0007](adr/0007-score-two-column-indexes.md), rule 10).
 
 A plan that joins two joins, or a nested loop whose inner input is a join, is
 not left-deep, and authoring fails.

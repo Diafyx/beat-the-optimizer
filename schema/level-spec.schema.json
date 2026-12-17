@@ -169,6 +169,10 @@
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "column": { "$ref": "#/$defs/name" },
+        "second": {
+          "description": "The second column, for an index on two. The level file is then format 3 (ADR 0007).",
+          "$ref": "#/$defs/name"
+        },
         "unique": { "type": "boolean" }
       }
     },

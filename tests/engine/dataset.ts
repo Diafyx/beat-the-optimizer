@@ -753,11 +753,11 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
 
 /**
  * The rows a level spec generates, as a dataset. Its columns must be integers,
- * and its filters `<=` on a column, which is all this measurer knows.
+ * and its filters `<=`, `=` or IN on a column, which is all this measurer knows.
  */
 export function datasetOf(spec: Spec): Dataset {
   const data = generate(spec);
-  const { filters, joins, orderBy, limit } = spec.level;
+  const { select, filters, joins, orderBy, limit } = spec.level;
   return {
     tables: spec.tables.map((table, i) => ({
       name: table.name,
@@ -770,22 +770,28 @@ export function datasetOf(spec: Spec): Dataset {
         }),
       ),
       storedOrder: table.order === 'shuffled' ? null : table.order,
-      indexes: table.indexes.map(({ name, column }) => ({ name, column })),
+      indexes: table.indexes.map(({ name, column, second }) => ({
+        name,
+        column,
+        ...(second === undefined ? {} : { second }),
+      })),
       filters: filters
         .filter((filter) => filter.table === table.name)
         .map((filter) => {
-          if (
-            filter.op !== '<=' ||
-            filter.expression !== undefined ||
-            typeof filter.value !== 'number'
-          ) {
-            throw new Error(`The filter on ${table.name}.${filter.column} is not <= a number`);
+          const { column, op } = filter;
+          const values = (op === 'in' ? filter.values : [filter.value]).map(Number);
+          const [first = NaN] = values;
+          if (filter.expression !== undefined || values.some((value) => Number.isNaN(value))) {
+            throw new Error(`The filter on ${table.name}.${column} is not on integers`);
           }
-          return { column: filter.column, atMost: filter.value };
+          if (op === '<=') return { column, atMost: first };
+          if (op === '=' || op === 'in') return { column, oneOf: values };
+          throw new Error(`The filter on ${table.name}.${column} has ${op}`);
         }),
     })),
     joins,
     orderBy,
+    select,
     ...(limit === undefined ? {} : { limit }),
   };
 }

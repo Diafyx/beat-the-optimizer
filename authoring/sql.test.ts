@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { generate } from './generate.ts';
 import { parseSpec, type Dataset } from './spec.ts';
-import { afterAnalyzeSql, copyValue, literal, loadSql } from './sql.ts';
+import { afterAnalyzeSql, analyzeSql, copyValue, literal, loadSql } from './sql.ts';
 
 const example = parseSpec(
   readFileSync(new URL('fixtures/example-spec.yaml', import.meta.url), 'utf8'),
@@ -80,6 +80,76 @@ describe('loadSql', () => {
     };
     expect(() => loadSql(spec, generate(spec))).toThrow(
       'The unique index t_a_key is on t.a, which has repeated values',
+    );
+  });
+});
+
+/** Two columns whose four pairs all differ, though each column repeats its values. */
+const pairs = (indexes: Dataset['tables'][number]['indexes']): Dataset => ({
+  seed: 1,
+  tables: [
+    {
+      name: 'visits',
+      rows: 4,
+      order: 'id',
+      columns: [
+        { name: 'id', type: 'integer', values: { kind: 'sequence' } },
+        {
+          name: 'day',
+          type: 'integer',
+          values: {
+            kind: 'derived',
+            column: 'id',
+            map: [1, 1, 2, 2].map((to, i) => ({ from: i + 1, to })),
+          },
+        },
+        {
+          name: 'shop',
+          type: 'integer',
+          values: {
+            kind: 'derived',
+            column: 'id',
+            map: [1, 2, 1, 2].map((to, i) => ({ from: i + 1, to })),
+          },
+        },
+      ],
+      indexes,
+    },
+  ],
+  afterAnalyze: [],
+});
+
+describe('an index on two columns', () => {
+  it('is built on both, in order, and is unique when their pairs are', () => {
+    const spec = pairs([
+      { name: 'visits_day_shop_key', column: 'day', second: 'shop', unique: true },
+      { name: 'visits_shop_day_idx', column: 'shop', second: 'day' },
+    ]);
+    expect(load(spec)).toContain(
+      [
+        'CREATE UNIQUE INDEX "visits_day_shop_key" ON "visits" ("day", "shop");\n',
+        'CREATE INDEX "visits_shop_day_idx" ON "visits" ("shop", "day");\n',
+      ].join(''),
+    );
+  });
+
+  it('fails before writing anything if a unique one has repeated pairs', () => {
+    const spec = pairs([{ name: 'visits_key', column: 'day', second: 'shop', unique: true }]);
+    const [table] = generate(spec);
+    const rows = [...(table?.rows ?? []), [5, 2, 2]];
+    const columns = table?.columns ?? [];
+    expect(() => loadSql(spec, [{ name: 'visits', columns, rows }])).toThrow(
+      'The unique index visits_key is on visits.(day, shop), which has repeated values',
+    );
+  });
+});
+
+describe('analyzeSql', () => {
+  it('runs VACUUM too only when an index has two columns', () => {
+    expect(analyzeSql(example)).toBe('ANALYZE "customers", "orders"');
+    expect(analyzeSql(pairs([{ name: 'v_idx', column: 'day' }]))).toBe('ANALYZE "visits"');
+    expect(analyzeSql(pairs([{ name: 'v_idx', column: 'day', second: 'shop' }]))).toBe(
+      'VACUUM ANALYZE "visits"',
     );
   });
 });

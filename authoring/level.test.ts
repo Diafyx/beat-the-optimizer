@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { levelChecker } from '../scripts/lib/levels.ts';
 import { measure } from './counts.ts';
 import { postgresVersion, statsColumns, writeLevel, type Measured } from './level.ts';
-import { query } from './query.ts';
+import { levelIndexes, query } from './query.ts';
 import { datasetOf, levelFrom } from '../tests/engine/dataset.ts';
 import { SETTINGS } from './settings.ts';
 import { parseSpec, type Spec } from './spec.ts';
@@ -285,6 +285,84 @@ describe('writeLevel with a LIMIT', () => {
     expect(writeLevel(limited, { ...withLimit, explain: hashed }).optimizer.plan.steps).toEqual([
       { join: 'hash', scan: { table: 'orders', access: 'index', index: 'orders_amount_idx' } },
     ]);
+  });
+});
+
+describe('writeLevel with an index on two columns', () => {
+  const twoColumns = parseSpec(
+    readFileSync(new URL('fixtures/two-column-index-spec.yaml', import.meta.url), 'utf8'),
+  );
+  const { cardinalities } = levelFrom(datasetOf(twoColumns));
+  /** A nested loop that looks orders up through `index`, for each customer. */
+  const lookUp = (type: string, index: string, cond: string): Measured => ({
+    ...measured,
+    stats: null,
+    cardinalities,
+    explain: [
+      {
+        Plan: {
+          'Node Type': 'Nested Loop',
+          'Plan Rows': 8,
+          'Total Cost': 30,
+          Plans: [
+            scan('customers', 8, 1.5),
+            {
+              'Node Type': type,
+              'Relation Name': 'orders',
+              Alias: 'orders',
+              'Index Name': index,
+              'Index Cond': cond,
+              'Plan Rows': 1,
+              'Total Cost': 4.3,
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  it('writes a format 3 level, with what the query does with each index', () => {
+    const name = 'orders_customer_id_status_idx';
+    const level = writeLevel(
+      twoColumns,
+      lookUp('Index Only Scan', name, '((customer_id = customers.customer_id) AND (status = 3))'),
+    );
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level.format).toBe(3);
+    expect(level.optimizer.plan.steps).toEqual([
+      { join: 'indexNestedLoop', table: 'orders', index: name },
+    ]);
+    expect(level.tables.map(({ indexes }) => indexes)).toEqual(
+      twoColumns.tables.map((table) => levelIndexes(twoColumns, table)),
+    );
+  });
+
+  it('fails when PostgreSQL visits the table through an index that covers the query', () => {
+    const name = 'orders_status_customer_id_idx';
+    expect(() =>
+      writeLevel(twoColumns, lookUp('Index Scan', name, '(customer_id = customers.customer_id)')),
+    ).toThrow(`PostgreSQL reads orders through ${name} with an Index Scan`);
+  });
+
+  it('fails on a lookup that skips through the index for every outer row', () => {
+    // Only the second column is joined, and the first has no filter.
+    const indexes = [{ name: 'orders_day_customer_id_idx', column: 'day', second: 'customer_id' }];
+    const tables = twoColumns.tables.map((table) =>
+      table.name === 'orders' ? { ...table, indexes } : table,
+    );
+    const spec: Spec = { ...twoColumns, tables };
+    expect(() =>
+      writeLevel(spec, {
+        ...lookUp(
+          'Index Scan',
+          'orders_day_customer_id_idx',
+          '(customer_id = customers.customer_id)',
+        ),
+        cardinalities: levelFrom(datasetOf(spec)).cardinalities,
+      }),
+    ).toThrow(
+      'The index orders_day_customer_id_idx is on orders.(day, customer_id), which cannot look up the join column orders.customer_id',
+    );
   });
 });
 
