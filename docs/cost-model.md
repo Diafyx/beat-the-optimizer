@@ -270,3 +270,63 @@ would win. Here they all sit at the far end, so it costs 44 times the best.
 
 Without the limit, the three plans cost 400,000, 14,000 (a full sort costs
 1,000 × 10) and 110,000.
+
+## Indexes on two columns
+
+An index on `(a, b)` is sorted by `a`, then by `b` within each value of `a`.
+[ADR 0007](adr/0007-score-two-column-indexes.md) decides these rules and
+explains why each matches PostgreSQL 18. They apply only to a level where some
+index has two columns, and they change no constant, so every other level costs
+exactly what the rules above say. The engine does not apply them yet, so no
+level has a two-column index until it does.
+
+A plan has one index scan for each index. The query decides how it is read, so
+a skip scan and an index-only scan are not choices of their own.
+
+- `matched`: the rows that pass the filters on both columns.
+- `entries`: the rows that pass the filters on `a`, or every row if there are
+  none.
+- `groups`: the different values of `a` among `entries`.
+- `visits`: the matches that need a visit to the table. If the index has every
+  column of the table that the query uses, these are only the matches on pages
+  changed since the last `VACUUM`. If not, every match needs a visit.
+
+1. **Finding the matches.** With `=` or `IN` on `a`, or no filter on `b`, it
+   costs nothing extra. Otherwise the scan is a **skip scan**. It either jumps
+   to each value of `a` or reads past the entries that don't match, whichever is
+   cheaper: `min(4 × groups, entries − matched)`.
+2. **Reading the matches.** Each visit costs 4, or 1 if the table is stored in
+   order of `a`. Each match that needs no visit costs 1. A scan of an index that
+   has every column needed is an **index-only scan**.
+3. **Order.** The rows come in order of `a`. With a filter `a = value`, they
+   also come in order of `b`.
+4. **Index nested loop.** The lookup uses the join predicate on each column of
+   the index, or the filters on a column that has none. The plan space has it
+   when `a` has a join predicate or a filter `a = value`, and `a` or `b` has a
+   join predicate. `fetched` counts the rows that the whole condition matches.
+   It costs `4 × L + (fetched − visits) + 4 × visits`, which is
+   `4 × (L + fetched)` when every fetched row needs a visit.
+5. **No `LIMIT`.** A level with a two-column index has no `LIMIT`.
+
+### Worked example with two-column indexes
+
+```sql
+SELECT created_at
+FROM orders
+WHERE status = 'refunded'
+ORDER BY created_at
+```
+
+`orders` has 1,000,000 rows in no particular order, on 365 dates. 2,000 of them
+are refunded, and no page changed since the last `VACUUM`.
+
+| Plan                                         | Finding the matches           |      Reading them |                Sort |         Total |
+| -------------------------------------------- | ----------------------------- | ----------------: | ------------------: | ------------: |
+| Index-only scan `(status, created_at)`       | 0                             |             2,000 |                   0 |     **2,000** |
+| Skip scan `(created_at, status)`, index-only | min(4 × 365, 998,000) = 1,460 |             2,000 |                   0 |     **3,460** |
+| Index scan `(status)`                        | 0                             | 4 × 2,000 = 8,000 | 2,000 × 11 = 22,000 |    **30,000** |
+| Seq scan                                     | 0                             |         1,000,000 | 2,000 × 11 = 22,000 | **1,022,000** |
+
+If the query also returned `order_id`, neither two-column index would have every
+column needed. Each match would cost a visit to the table, and the first two
+plans would cost 8,000 and 9,460.
