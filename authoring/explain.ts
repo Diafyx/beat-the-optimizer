@@ -29,6 +29,14 @@ interface Part {
   readonly bitmaps: readonly string[];
 }
 
+/** What the mapper knows about the level. */
+interface Reading {
+  /** Whether the query has a LIMIT. */
+  readonly limited: boolean;
+  /** The indexes the level says cover the query. */
+  readonly covering: ReadonlySet<string>;
+}
+
 export type Json = Readonly<Record<string, unknown>>;
 
 export const isObject = (value: unknown): value is Json =>
@@ -87,10 +95,10 @@ const SEE = 'see "Authoring" in docs/level-spec.md';
  * The outer and inner inputs of a join, as plans so far. Fails if both are
  * joins: PostgreSQL searches bushy plans, and the game's are left-deep.
  */
-function pair(node: PgNode, limited: boolean): [Part, Part] {
+function pair(node: PgNode, reading: Reading): [Part, Part] {
   const children = inputs(node, 2);
-  const outer = part(at(children, 0), limited);
-  const inner = part(at(children, 1), limited);
+  const outer = part(at(children, 0), reading);
+  const inner = part(at(children, 1), reading);
   if (outer.steps.length > 0 && inner.steps.length > 0) {
     throw new Error(
       `PostgreSQL chose a bushy plan: both inputs of ${node.type} are joins, and the game's plans join one table at a time; ${SEE}`,
@@ -118,7 +126,26 @@ function bitmapIndex(node: PgNode): PgNode {
   return child.type === 'Bitmap Index Scan' ? child : unsupported(child);
 }
 
-function scan(node: PgNode): Part {
+/**
+ * Fails if PostgreSQL reads the table differently from how the level scores
+ * the index (ADR 0007, rule 10): index-only exactly when it covers the query.
+ * A Bitmap Heap Scan always visits the table.
+ */
+function checkReading(
+  node: PgNode,
+  table: string,
+  index: string,
+  covering: ReadonlySet<string>,
+): void {
+  const covers = covering.has(index);
+  if ((node.type === 'Index Only Scan') !== covers) {
+    throw new Error(
+      `PostgreSQL reads ${table} through ${index} with ${node.type === 'Bitmap Heap Scan' ? 'a' : 'an'} ${node.type}, but the level scores it as ${covers ? 'index-only, since the index covers the query' : 'a scan that visits the table for every match'}; ${SEE}`,
+    );
+  }
+}
+
+function scan(node: PgNode, { covering }: Reading): Part {
   const table = required(node.relation, node.type, 'Relation Name');
   const aliases = [required(node.alias, node.type, 'Alias')];
   if (node.type === 'Seq Scan') {
@@ -127,6 +154,7 @@ function scan(node: PgNode): Part {
   const bitmap = node.type === 'Bitmap Heap Scan';
   const indexNode = bitmap ? bitmapIndex(node) : node;
   const index = required(indexNode.index, indexNode.type, 'Index Name');
+  checkReading(node, table, index, covering);
   return {
     first: { table, access: 'index', index },
     cond: indexNode.indexCond,
@@ -150,16 +178,16 @@ const append = (left: Part, right: Part, step: Step): Part => ({
 });
 
 /**
- * The plan so far under `node`. With a LIMIT (`limited`), which input of a
+ * The plan so far under `node`. With a LIMIT, which input of a
  * join streams decides its cost (ADR 0006, rule 9), so the inputs never swap.
  */
-function part(node: PgNode, limited: boolean): Part {
+function part(node: PgNode, reading: Reading): Part {
   switch (node.type) {
     case 'Seq Scan':
     case 'Index Scan':
     case 'Index Only Scan':
     case 'Bitmap Heap Scan':
-      return scan(node);
+      return scan(node, reading);
     // Hash, Materialize and Memoize belong to their join; sorts are added by
     // the cost model where they are needed.
     case 'Hash':
@@ -167,13 +195,13 @@ function part(node: PgNode, limited: boolean): Part {
     case 'Memoize':
     case 'Sort':
     case 'Incremental Sort':
-      return part(single(node), limited);
+      return part(single(node), reading);
     case 'Limit':
       throw new Error('A Limit is in the plan space only at the top of the plan');
     case 'Hash Join':
     case 'Merge Join': {
-      const [outer, inner] = pair(node, limited);
-      if (limited && inner.steps.length > 0) {
+      const [outer, inner] = pair(node, reading);
+      if (reading.limited && inner.steps.length > 0) {
         throw new Error(
           `The inner input of ${node.type} is a join, but with a LIMIT the outer input must be the join, since it is the one that streams`,
         );
@@ -187,7 +215,7 @@ function part(node: PgNode, limited: boolean): Part {
       });
     }
     case 'Nested Loop': {
-      const [outer, inner] = pair(node, limited);
+      const [outer, inner] = pair(node, reading);
       if (inner.steps.length > 0) {
         throw new Error(
           `The inner input of Nested Loop is a join, so the plan is not left-deep; ${SEE}`,
@@ -220,11 +248,13 @@ const summary = (node: PgNode): ExplainNode => ({
  * PostgreSQL's plan from `output`, the parsed output of
  * `EXPLAIN (FORMAT JSON)`, as a plan in the plan space and an EXPLAIN summary.
  * A query with a LIMIT (`limited`) has a Limit node at the top of its plan.
- * `bitmaps` names the tables read by a Bitmap Heap Scan.
+ * `covering` names the indexes that cover the query, in a level with an index
+ * on two columns. `bitmaps` names the tables read by a Bitmap Heap Scan.
  */
 export function mapExplain(
   output: unknown,
   limited = false,
+  covering: ReadonlySet<string> = new Set(),
 ): { plan: Plan; explain: ExplainNode; bitmaps: readonly string[] } {
   const root: unknown = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
   if (!isObject(root)) throw new Error('EXPLAIN output must be one plan, in FORMAT JSON');
@@ -232,6 +262,9 @@ export function mapExplain(
   if (limited && node.type !== 'Limit') {
     throw new Error(`The query has a LIMIT, but PostgreSQL's plan starts with ${node.type}`);
   }
-  const { first, steps, bitmaps } = part(limited ? single(node) : node, limited);
+  const { first, steps, bitmaps } = part(limited ? single(node) : node, {
+    limited,
+    covering,
+  });
   return { plan: { first, steps }, explain: summary(node), bitmaps };
 }

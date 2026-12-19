@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse, stringify } from 'yaml';
-import { dayNumber, parseSpec } from './spec.ts';
+import { dayNumber, hasTwoColumnIndex, parseSpec } from './spec.ts';
 
 const exampleText = readFileSync(new URL('fixtures/example-spec.yaml', import.meta.url), 'utf8');
 
@@ -76,6 +76,12 @@ describe('parseSpec', () => {
     });
   });
 
+  it('accepts an index on two columns', () => {
+    const text = variant([...orders, 'indexes', 0, 'second'], 'created_at');
+    expect(hasTwoColumnIndex(parseSpec(text))).toBe(true);
+    expect(hasTwoColumnIndex(parseSpec(exampleText))).toBe(false);
+  });
+
   it('rejects a multiple below 2', () => {
     expect(() => parseSpec(variant([...level, 'filters', 2, 'expression', 'by'], 1))).toThrow(
       'spec/level/filters/2/expression/by must be >= 2',
@@ -124,6 +130,18 @@ describe('parseSpec', () => {
       [...orders, 'indexes', 0, 'column'],
       'customer',
       'The index orders_customer_id_idx is on customer, which is not a column',
+    ],
+    [
+      'an index whose second column is missing',
+      [...orders, 'indexes', 0, 'second'],
+      'day',
+      'The index orders_customer_id_idx is on day, which is not a column',
+    ],
+    [
+      'an index on the same column twice',
+      [...orders, 'indexes', 0, 'second'],
+      'customer_id',
+      'The index orders_customer_id_idx is on customer_id twice',
     ],
     [
       'a uniform range upside down',
@@ -298,6 +316,16 @@ describe('parseSpec', () => {
     limited.level['limit'] = 5;
     expect(() => parseSpec(stringify(limited))).toThrow(
       'Invalid level spec:\n  A level with a LIMIT joins each pair of tables on one column',
+    );
+  });
+
+  it('rejects an index on two columns with a LIMIT', () => {
+    const spec = parse(variant([...orders, 'indexes', 0, 'second'], 'created_at')) as {
+      level: Record<string, unknown>;
+    };
+    spec.level['limit'] = 5;
+    expect(() => parseSpec(stringify(spec))).toThrow(
+      new Error('Invalid level spec:\n  A level with a LIMIT has no index on two columns'),
     );
   });
 

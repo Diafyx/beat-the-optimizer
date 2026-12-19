@@ -5,6 +5,7 @@ import {
   EXAMPLE,
   LIMIT_EXAMPLE,
   STAR_EXAMPLE,
+  TWO_COLUMN_INDEX_EXAMPLE,
   authoringTargets,
   retry,
 } from '../../scripts/lib/authoring.ts';
@@ -21,13 +22,19 @@ describe('authoringTargets', () => {
       EXAMPLE,
       LIMIT_EXAMPLE,
       STAR_EXAMPLE,
+      TWO_COLUMN_INDEX_EXAMPLE,
       { spec: 'levels/specs/one.yaml', level: 'levels/one.json' },
       { spec: 'levels/specs/two.yaml', level: 'levels/two.json' },
     ]);
   });
 
   it('writes only the examples when there are no specs', () => {
-    expect(authoringTargets([], [], [])).toEqual([EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE]);
+    expect(authoringTargets([], [], [])).toEqual([
+      EXAMPLE,
+      LIMIT_EXAMPLE,
+      STAR_EXAMPLE,
+      TWO_COLUMN_INDEX_EXAMPLE,
+    ]);
   });
 
   it('fails on a level file with no spec', () => {
@@ -73,7 +80,7 @@ describe('retry', () => {
 describe('the levels artifact', () => {
   it("holds every example's level file, so `gh run download` brings each one back", () => {
     const workflow = readFileSync('.github/workflows/authoring.yml', 'utf8');
-    for (const { level } of [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE]) {
+    for (const { level } of [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, TWO_COLUMN_INDEX_EXAMPLE]) {
       expect(workflow).toContain(`            ${level}\n`);
     }
   });

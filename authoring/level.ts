@@ -8,9 +8,10 @@ import { planCost } from '../src/engine/cost.ts';
 import { bestPlan } from '../src/engine/plans.ts';
 import { validateLevel } from '../src/engine/validate.ts';
 import { mapExplain } from './explain.ts';
-import { levelSql, tableFilter } from './query.ts';
+import { at } from './generate.ts';
+import { levelIndexes, levelSql, tableFilter } from './query.ts';
 import { checkSettings } from './settings.ts';
-import type { Spec } from './spec.ts';
+import { hasTwoColumnIndex, type Spec } from './spec.ts';
 import { mapStats, type StatsColumn } from './stats.ts';
 
 /** What authoring read from PostgreSQL, parsed where it is JSON. */
@@ -53,14 +54,24 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
   const { level } = spec;
   const wanted = statsColumns(spec);
   const stats = mapStats(measured.stats, wanted);
-  const { plan, explain, bitmaps } = mapExplain(measured.explain, level.limit !== undefined);
+  const indexes = spec.tables.map((table) => levelIndexes(spec, table));
+  const { plan, explain, bitmaps } = mapExplain(
+    measured.explain,
+    level.limit !== undefined,
+    new Set(
+      indexes
+        .flat()
+        .filter(({ covers }) => covers === true)
+        .map(({ name }) => name),
+    ),
+  );
   const withoutCosts: Level = {
-    format: level.limit === undefined ? 1 : 2,
+    format: hasTwoColumnIndex(spec) ? 3 : level.limit === undefined ? 1 : 2,
     id: level.id,
     title: level.title,
     story: level.story,
     sql: levelSql(spec),
-    tables: spec.tables.map(({ name, rows, order, columns, indexes }) => ({
+    tables: spec.tables.map(({ name, rows, order, columns }, t) => ({
       name,
       rows,
       filter: tableFilter(spec, name),
@@ -69,7 +80,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
         const i = wanted.findIndex((ref) => ref.table === name && ref.column === column.name);
         return { name: column.name, type: column.type, stats: stats[i] ?? null };
       }),
-      indexes: indexes.map(({ name: index, column }) => ({ name: index, column })),
+      indexes: at(indexes, t),
     })),
     joins: level.joins,
     orderBy: level.orderBy,

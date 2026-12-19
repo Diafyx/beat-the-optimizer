@@ -1,10 +1,11 @@
 /**
  * Writes a generated dataset as SQL for psql. `load.sql` creates the tables,
- * copies the rows in insert order and then builds the indexes;
- * `after-analyze.sql` holds the statements the spec runs after `ANALYZE`.
+ * copies the rows in insert order and then builds the indexes; `analyzeSql`
+ * collects the statistics, and `after-analyze.sql` holds the statements the
+ * spec runs after that.
  */
 import { at, type TableData } from './generate.ts';
-import type { Dataset, Value } from './spec.ts';
+import { hasTwoColumnIndex, type Dataset, type IndexSpec, type Value } from './spec.ts';
 
 const HEADER = '-- Generated from a level spec by scripts/generate-data.ts. Do not edit.\n';
 
@@ -24,15 +25,21 @@ export function copyValue(value: Value): string {
     .replaceAll('\r', '\\r');
 }
 
-/** Throws if a unique index's column has a repeated value, which would fail the load. */
+const columnsOf = ({ column, second }: IndexSpec): string[] =>
+  second === undefined ? [column] : [column, second];
+
+/** Throws if a unique index has a repeated entry, which would fail the load. */
 function checkUnique(spec: Dataset, tables: readonly TableData[]): void {
   spec.tables.forEach((table, t) => {
     const data = at(tables, t);
     for (const index of table.indexes.filter(({ unique }) => unique === true)) {
-      const i = data.columns.indexOf(index.column);
-      if (new Set(data.rows.map((row) => row[i])).size < data.rows.length) {
+      const columns = columnsOf(index);
+      const places = columns.map((column) => data.columns.indexOf(column));
+      const entries = data.rows.map((row) => JSON.stringify(places.map((i) => row[i])));
+      if (new Set(entries).size < data.rows.length) {
+        const on = columns.length === 1 ? index.column : `(${columns.join(', ')})`;
         throw new Error(
-          `The unique index ${index.name} is on ${table.name}.${index.column}, which has repeated values`,
+          `The unique index ${index.name} is on ${table.name}.${on}, which has repeated values`,
         );
       }
     }
@@ -56,7 +63,7 @@ function* loadLines(spec: Dataset, tables: readonly TableData[]): Generator<stri
     yield '\\.\n';
     for (const index of table.indexes) {
       const unique = index.unique === true ? 'UNIQUE ' : '';
-      yield `CREATE ${unique}INDEX ${quote(index.name)} ON ${quote(table.name)} (${quote(index.column)});\n`;
+      yield `CREATE ${unique}INDEX ${quote(index.name)} ON ${quote(table.name)} (${columnsOf(index).map(quote).join(', ')});\n`;
     }
   }
 }
@@ -69,6 +76,16 @@ export function loadSql(spec: Dataset, tables: readonly TableData[]): Iterable<s
   checkUnique(spec, tables);
   return loadLines(spec, tables);
 }
+
+/**
+ * Collects every table's statistics. With an index on two columns, `VACUUM`
+ * also marks every page as visible to everyone, which is what lets an
+ * index-only scan skip the table (ADR 0007, rule 5). The other levels keep the
+ * plans and statistics they were authored with. `VACUUM` cannot run in a
+ * transaction, so run this as a single statement.
+ */
+export const analyzeSql = (spec: Dataset): string =>
+  `${hasTwoColumnIndex(spec) ? 'VACUUM ANALYZE' : 'ANALYZE'} ${spec.tables.map(({ name }) => quote(name)).join(', ')}`;
 
 /** `after-analyze.sql`: each statement of the spec, ending in one semicolon. */
 export function afterAnalyzeSql(spec: Dataset): string {

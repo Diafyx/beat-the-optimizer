@@ -2,10 +2,10 @@
  * A level's query, built from the parts in its spec's `level` section, so the
  * SQL that PostgreSQL plans is the SQL the level shows. The spec must be valid.
  */
-import type { Cardinalities, ColumnRef, Scoring } from '../src/engine/level.ts';
+import type { Cardinalities, ColumnRef, FilterKind, Index, Scoring } from '../src/engine/level.ts';
 import { condition, type Query } from './counts.ts';
 import { at } from './generate.ts';
-import type { Spec } from './spec.ts';
+import { hasTwoColumnIndex, type Spec, type TableSpec } from './spec.ts';
 
 /** Names are not quoted, so the SQL reads as written; see docs/level-spec.md. */
 const ref = ({ table, column }: ColumnRef): string => `${table}.${column}`;
@@ -59,13 +59,59 @@ export function tableFilter(spec: Spec, table: string): string | null {
     : own.map((filter) => condition(filter.column, filter)).join(' AND ');
 }
 
+/**
+ * How the query filters a column: the first of `=`, IN and a range that
+ * applies. A filter on an expression is not an index condition, so it does
+ * not count.
+ */
+function filterKind(spec: Spec, table: string, column: string): FilterKind | null {
+  const ops = spec.level.filters
+    .filter(
+      (filter) =>
+        filter.table === table && filter.column === column && filter.expression === undefined,
+    )
+    .map(({ op }) => op);
+  if (ops.includes('=')) return '=';
+  if (ops.includes('in')) return 'in';
+  return ops.length === 0 ? null : 'range';
+}
+
+/**
+ * A table's indexes as the level file has them. If some index of the level has
+ * two columns, each one also says whether it covers the query: whether it has
+ * every column of its table that the query uses (ADR 0007, rule 5).
+ */
+export function levelIndexes(spec: Spec, { name: table, indexes }: TableSpec): Index[] {
+  if (!hasTwoColumnIndex(spec)) return indexes.map(({ name, column }) => ({ name, column }));
+  const { select, filters, joins, orderBy } = spec.level;
+  const used = [
+    ...select,
+    ...filters,
+    ...joins.flatMap(({ left, right }) => [left, right]),
+    ...(orderBy === null ? [] : [orderBy]),
+  ].filter((column) => column.table === table);
+  return indexes.map(({ name, column, second }) => ({
+    name,
+    column,
+    ...(second === undefined
+      ? {}
+      : {
+          second: {
+            column: second,
+            filters: [filterKind(spec, table, column), filterKind(spec, table, second)],
+          },
+        }),
+    covers: used.every((ref) => ref.column === column || ref.column === second),
+  }));
+}
+
 /** The tables, filters and join predicates that `measure` counts. */
 export function query(spec: Spec): Query {
   return {
-    tables: spec.tables.map(({ name, indexes }) => ({
-      name,
-      filters: spec.level.filters.filter(({ table }) => table === name),
-      indexes: indexes.map(({ name: index, column }) => ({ name: index, column })),
+    tables: spec.tables.map((table) => ({
+      name: table.name,
+      filters: spec.level.filters.filter((filter) => filter.table === table.name),
+      indexes: levelIndexes(spec, table),
     })),
     joins: spec.level.joins,
   };
@@ -75,11 +121,11 @@ export function query(spec: Spec): Query {
 export function scoring(spec: Spec, cardinalities: Cardinalities): Scoring {
   const { joins, orderBy, limit } = spec.level;
   return {
-    tables: spec.tables.map(({ name, rows, order, indexes }) => ({
-      name,
-      rows,
-      storedOrder: order === 'shuffled' ? null : order,
-      indexes: indexes.map(({ name: index, column }) => ({ name: index, column })),
+    tables: spec.tables.map((table) => ({
+      name: table.name,
+      rows: table.rows,
+      storedOrder: table.order === 'shuffled' ? null : table.order,
+      indexes: levelIndexes(spec, table),
     })),
     joins,
     orderBy,

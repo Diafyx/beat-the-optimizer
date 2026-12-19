@@ -27,6 +27,12 @@ export const STAR_EXAMPLE: Target = {
   level: 'authoring/fixtures/star-level.json',
 };
 
+/** The example with indexes on two columns, whose counts a test also measures on its rows. */
+export const TWO_COLUMN_INDEX_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/two-column-index-spec.yaml',
+  level: 'authoring/fixtures/two-column-index-level.json',
+};
+
 /**
  * What `npm run author-level` writes: the examples, then `levels/<name>.json`
  * for each `levels/specs/<name>.yaml`. Throws if it was given arguments, or
@@ -47,7 +53,7 @@ export function authoringTargets(
   if (orphans.length > 0) {
     throw new Error(`These level files have no spec in levels/specs/: ${orphans.join(', ')}`);
   }
-  return [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, ...targets];
+  return [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, TWO_COLUMN_INDEX_EXAMPLE, ...targets];
 }
 
 /** `attempt()`, retried after `wait()` until it returns or has thrown `times` times. */

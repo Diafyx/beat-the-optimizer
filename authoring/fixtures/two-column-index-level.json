@@ -1,0 +1,195 @@
+{
+  "format": 3,
+  "id": "refunds-by-tier",
+  "title": "Refunds by tier",
+  "story": [
+    "A hand-written example of a level with indexes on two columns. It is not one of the game's levels.",
+    "List the customers of tier 2 behind each refunded order, status 3."
+  ],
+  "sql": "SELECT customers.customer_id, orders.status\nFROM customers\nJOIN orders ON orders.customer_id = customers.customer_id\nWHERE customers.tier = 2\n  AND orders.status = 3\nORDER BY customers.customer_id",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 40,
+      "filter": "tier = 2",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "tier", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "customers_pkey", "column": "customer_id", "covers": false },
+        {
+          "name": "customers_tier_customer_id_idx",
+          "column": "tier",
+          "second": { "column": "customer_id", "filters": ["=", null] },
+          "covers": true
+        }
+      ]
+    },
+    {
+      "name": "orders",
+      "rows": 2000,
+      "filter": "status = 3",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "status", "type": "integer", "stats": null },
+        { "name": "day", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_status_idx", "column": "status", "covers": false },
+        {
+          "name": "orders_customer_id_status_idx",
+          "column": "customer_id",
+          "second": { "column": "status", "filters": [null, "="] },
+          "covers": true
+        },
+        {
+          "name": "orders_status_customer_id_idx",
+          "column": "status",
+          "second": { "column": "customer_id", "filters": ["=", null] },
+          "covers": true
+        },
+        {
+          "name": "orders_day_status_idx",
+          "column": "day",
+          "second": { "column": "status", "filters": [null, "="] },
+          "covers": false
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": { "table": "customers", "column": "customer_id" },
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 8,
+        "indexes": [
+          { "index": "customers_pkey", "matched": 40 },
+          { "index": "customers_tier_customer_id_idx", "matched": 8, "visits": 0 }
+        ]
+      },
+      {
+        "table": "orders",
+        "filtered": 40,
+        "indexes": [
+          { "index": "orders_status_idx", "matched": 40 },
+          {
+            "index": "orders_customer_id_status_idx",
+            "matched": 40,
+            "visits": 6,
+            "skip": { "entries": 2000, "groups": 40 }
+          },
+          { "index": "orders_status_customer_id_idx", "matched": 40, "visits": 6 },
+          {
+            "index": "orders_day_status_idx",
+            "matched": 40,
+            "skip": { "entries": 2000, "groups": 30 }
+          }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 10 }],
+    "lookups": [
+      {
+        "outer": ["customers"],
+        "index": "orders_customer_id_status_idx",
+        "fetched": 10,
+        "visits": 3
+      },
+      {
+        "outer": ["customers"],
+        "index": "orders_status_customer_id_idx",
+        "fetched": 10,
+        "visits": 3
+      },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 40 },
+      { "outer": ["orders"], "index": "customers_tier_customer_id_idx", "fetched": 10, "visits": 0 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [
+        {
+          "join": "merge",
+          "scan": { "table": "orders", "access": "index", "index": "orders_status_customer_id_idx" }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Merge Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 8,
+      "estimatedCost": 6.82,
+      "children": [
+        {
+          "nodeType": "Sort",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 8,
+          "estimatedCost": 1.64,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "customers",
+              "index": null,
+              "estimatedRows": 8,
+              "estimatedCost": 1.5,
+              "children": []
+            }
+          ]
+        },
+        {
+          "nodeType": "Index Only Scan",
+          "relation": "orders",
+          "index": "orders_status_customer_id_idx",
+          "estimatedRows": 40,
+          "estimatedCost": 4.98,
+          "children": []
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 69,
+    "optimizer": 156,
+    "bestPlan": {
+      "first": {
+        "table": "customers",
+        "access": "index",
+        "index": "customers_tier_customer_id_idx"
+      },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_status_idx" }
+      ]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}

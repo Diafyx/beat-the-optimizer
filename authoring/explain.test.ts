@@ -26,7 +26,8 @@ const output = (plan: unknown) => [{ Plan: plan }];
 /** A real-shaped EXPLAIN (FORMAT JSON) output from authoring/fixtures/explain/. */
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`fixtures/explain/${name}.json`, import.meta.url), 'utf8'));
-const plan = (root: Node) => mapExplain(output(root)).plan;
+const plan = (root: Node, covering: string[] = []) =>
+  mapExplain(output(root), false, new Set(covering)).plan;
 
 describe('mapExplain', () => {
   it("maps the example level's EXPLAIN output to its plan and summary", () => {
@@ -103,7 +104,7 @@ describe('mapExplain', () => {
     });
   });
 
-  it('maps a merge join and an index nested loop through Memoize to an index-only scan', () => {
+  it('maps a merge join and an index nested loop through Memoize to an index scan', () => {
     const root = node(
       'Merge Join',
       {},
@@ -118,7 +119,7 @@ describe('mapExplain', () => {
           node(
             'Memoize',
             {},
-            index('Index Only Scan', 'items', 'items_order_id_idx', '(order_id = o.order_id)'),
+            index('Index Scan', 'items', 'items_order_id_idx', '(order_id = o.order_id)'),
           ),
         ),
       ),
@@ -269,6 +270,80 @@ describe('mapExplain', () => {
     ['a list of something else', ['Seq Scan']],
   ])('fails on output that is %s', (_, value) => {
     expect(() => mapExplain(value)).toThrow('EXPLAIN output must be one plan, in FORMAT JSON');
+  });
+});
+
+describe('mapExplain with indexes on two columns (ADR 0007, rule 10)', () => {
+  const bitmap = (table: string, name: string) =>
+    node(
+      'Bitmap Heap Scan',
+      { 'Relation Name': table, Alias: table },
+      node('Bitmap Index Scan', { 'Index Name': name }),
+    );
+
+  it('maps a skip scan and an index-only lookup to the same choices as other index scans', () => {
+    const { plan: mapped, explain: summary } = mapExplain(
+      fixture('skip-scan'),
+      false,
+      new Set(['customers_customer_id_tier_idx']),
+    );
+    expect(mapped).toEqual({
+      first: { table: 'orders', access: 'index', index: 'orders_day_status_idx' },
+      steps: [
+        {
+          join: 'indexNestedLoop',
+          table: 'customers',
+          index: 'customers_customer_id_tier_idx',
+        },
+      ],
+    });
+    expect(summary.children.map(({ nodeType }) => nodeType)).toEqual([
+      'Index Scan',
+      'Index Only Scan',
+    ]);
+  });
+
+  it('maps an index-only scan of an index that covers the query, and a bitmap of one that does not', () => {
+    const scanOf = (name: string) => ({ table: 'a', access: 'index', index: name });
+    expect(plan(index('Index Only Scan', 'a', 'a_x_y_idx'), ['a_x_y_idx']).first).toEqual(
+      scanOf('a_x_y_idx'),
+    );
+    expect(plan(bitmap('a', 'a_z_idx'), ['a_x_y_idx']).first).toEqual(scanOf('a_z_idx'));
+  });
+
+  const covers = 'index-only, since the index covers the query';
+  const visits = 'a scan that visits the table for every match';
+  it.each<[string, Node, string[], string]>([
+    [
+      'an index-only scan of an index that does not cover the query',
+      index('Index Only Scan', 'a', 'a_x_idx'),
+      ['a_y_idx'],
+      `an Index Only Scan, but the level scores it as ${visits}`,
+    ],
+    [
+      'an index-only scan in a level with one-column indexes only',
+      index('Index Only Scan', 'a', 'a_x_idx'),
+      [],
+      `an Index Only Scan, but the level scores it as ${visits}`,
+    ],
+    [
+      'an index scan of an index that covers the query',
+      index('Index Scan', 'a', 'a_x_idx'),
+      ['a_x_idx'],
+      `an Index Scan, but the level scores it as ${covers}`,
+    ],
+    [
+      'a bitmap scan of an index that covers the query',
+      bitmap('a', 'a_x_idx'),
+      ['a_x_idx'],
+      `a Bitmap Heap Scan, but the level scores it as ${covers}`,
+    ],
+  ])('fails on %s', (_, root, covering, message) => {
+    expect(() => plan(root, covering)).toThrow(
+      new Error(
+        `PostgreSQL reads a through a_x_idx with ${message}; see "Authoring" in docs/level-spec.md`,
+      ),
+    );
   });
 });
 
