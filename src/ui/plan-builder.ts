@@ -5,9 +5,19 @@
  * answer and nothing locked is answered without asking. When the plan is
  * complete, a review screen lists it.
  */
-import { planStream, type Level, type Plan, type Scan, type Step } from '../engine/index.ts';
+import {
+  indexColumns,
+  isSkipScan,
+  planStream,
+  type Index,
+  type Level,
+  type Plan,
+  type Scan,
+  type Step,
+} from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount } from './format.ts';
+import { columnsInOrder, findIndex, scanName } from './index-words.ts';
 import { candidates, choices, type Question } from './plan-choices.ts';
 
 const code = (text: string): HTMLElement => el('code', {}, text);
@@ -41,27 +51,60 @@ const line = (what: readonly Child[], term: readonly Child[]): Child[] => [
   el('span', { class: 'term' }, ...term),
 ];
 
-const indexColumn = (level: Level, table: string, index: string): string =>
-  String(
-    level.tables.find(({ name }) => name === table)?.indexes.find(({ name }) => name === index)
-      ?.column,
-  );
+/**
+ * How an index is read, as a line. The query decides it (ADR 0007, rule 1): the
+ * scan jumps to the rows, or skips from one value of the first column to the
+ * next, and it stays in the index if the index has every column needed. The
+ * review names the `table`; in a question, the title already does.
+ */
+function indexReading(index: Index, table?: string): Child[] {
+  const skips = isSkipScan(index);
+  const indexOnly = index.covers === true;
+  const of = table === undefined ? [] : [' of ', code(table)];
+  const columns = indexColumns(index).map(code);
+  const term = [`${scanName(skips, indexOnly)} on `, code(index.name)];
+  if (indexOnly) {
+    const how = skips
+      ? ['skip through each ', ...columns.slice(0, 1), ' to find ', ...columns.slice(1)]
+      : ['jump by ', ...columnsInOrder(index)];
+    return line(['Stay in the index', ...of, ': ', ...how], term);
+  }
+  if (skips) {
+    return line(
+      ['Skip through each ', ...columns.slice(0, 1), ...of, ' to find ', ...columns.slice(1)],
+      term,
+    );
+  }
+  const jump = table === undefined ? ['Jump to rows'] : ['Jump into ', code(table)];
+  return line([...jump, ' by ', ...columnsInOrder(index)], term);
+}
+
+/**
+ * How an index nested loop uses its index, after "look each one up". Only a
+ * level with two-column indexes says more, and there every index has `covers`.
+ */
+const lookup = (index: Index): Child[] =>
+  index.covers === undefined
+    ? []
+    : [' by ', ...columnsInOrder(index), ...(index.covers ? [', staying in the index'] : [])];
+
+const lookupTerm = (index: Index): Child[] => [
+  `Index nested loop${index.covers === true ? ', index-only,' : ''} through `,
+  code(index.name),
+];
 
 /** How a table is read, as a line. */
 const reading = (level: Level, scan: Scan): Child[] =>
   scan.access === 'seq'
     ? line(['Read every row of ', code(scan.table)], ['Seq scan'])
-    : line(
-        ['Jump into ', code(scan.table), ' by ', code(indexColumn(level, scan.table, scan.index))],
-        ['Index scan on ', code(scan.index)],
-      );
+    : indexReading(findIndex(level, scan.index), scan.table);
 
 const rows = (n: number): string => `${formatCount(n)} ${n === 1 ? 'row' : 'rows'}`;
 
 function answer(
   level: Level,
   guesses: ReadonlyMap<string, number>,
-  { kind, table }: Question,
+  { kind }: Question,
   value: string,
 ): Child[] {
   if (kind === 'start' || kind === 'next') {
@@ -81,14 +124,10 @@ function answer(
   }
   const [prefix, index = ''] = value.split(':');
   if (prefix === 'seq') return line(['Read every row'], ['Seq scan']);
-  if (prefix === 'index') {
-    return line(
-      ['Jump to rows by ', code(indexColumn(level, table, index))],
-      ['Index scan on ', code(index)],
-    );
-  }
+  if (prefix === 'index') return indexReading(findIndex(level, index));
   if (prefix === 'indexNestedLoop') {
-    return line(['Look each one up'], ['Index nested loop through ', code(index)]);
+    const through = findIndex(level, index);
+    return line(['Look each one up', ...lookup(through)], lookupTerm(through));
   }
   const [what, term] = METHODS[value as ScanJoin];
   return line([what], [term]);
@@ -97,13 +136,14 @@ function answer(
 /** A join step of the plan, as one or two lines. */
 const joining = (level: Level, step: Step): HTMLElement[] => {
   if (step.join === 'indexNestedLoop') {
+    const through = findIndex(level, step.index);
     return [
       el(
         'li',
         {},
         ...line(
-          ['Join ', code(step.table), ': look each one up'],
-          ['Index nested loop through ', code(step.index)],
+          ['Join ', code(step.table), ': look each one up', ...lookup(through)],
+          lookupTerm(through),
         ),
       ),
     ];

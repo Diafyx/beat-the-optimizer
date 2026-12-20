@@ -31,6 +31,7 @@ export {
   type Stream,
   type StreamStart,
 } from './cost.ts';
+export { indexColumns, isSkipScan } from './indexes.ts';
 export { neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
 export { allowedByLocks, bestPlan, enumeratePlans, joinOrder, type BestPlan } from './plans.ts';
 export { validateLevel, type LevelError } from './validate.ts';

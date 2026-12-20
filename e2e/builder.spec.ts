@@ -1,5 +1,13 @@
 import { readdirSync } from 'node:fs';
-import { LIMIT_LEVEL, STAR_LEVEL, expect, playToReview, serveLevel, test } from './fixtures.ts';
+import {
+  LIMIT_LEVEL,
+  STAR_LEVEL,
+  TWO_COLUMN_INDEX_LEVEL,
+  expect,
+  playToReview,
+  serveLevel,
+  test,
+} from './fixtures.ts';
 
 const levels = readdirSync('levels')
   .filter((name) => name.endsWith('.json'))
@@ -113,6 +121,38 @@ test.describe('plan builder', () => {
     await expect(page.locator('.verdict')).toBeVisible();
     await page.getByText('Why?').click();
     await expect(page.getByRole('heading', { name: 'What the Optimizer did' })).toBeVisible();
+    expect(await wide()).toBe(false);
+  });
+
+  test('plays a level with two-column indexes to the review and races it, 320 px wide', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, TWO_COLUMN_INDEX_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Refunds by tier');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The tables' }).click();
+    await expect(page.getByText('orders_day_status_idx on day, then status')).toBeVisible();
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^orders/ }).click();
+    await expect(title(page)).toHaveText('How do you read orders?');
+    await expect(page.getByRole('button', { name: /Index-only skip scan on/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Index-only scan on/ })).toBeVisible();
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^Skip through each day to find status/ }).click();
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^Look each one up by tier, then customer_id/ }).click();
+    await expect(summary(page)).toHaveText([
+      'Skip through each day of orders to find status Skip scan on orders_day_status_idx',
+      'Join customers: look each one up by tier, then customer_id, staying in the index Index nested loop, index-only, through customers_tier_customer_id_idx',
+    ]);
+    expect(await wide()).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await page.getByText('Why?').click();
+    await expect(page.locator('.operators')).toContainText('Skip scan of orders');
     expect(await wide()).toBe(false);
   });
 

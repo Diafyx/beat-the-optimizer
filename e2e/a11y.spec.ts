@@ -5,6 +5,7 @@ import {
   LAUNCH_NOON,
   LIMIT_LEVEL,
   STAR_LEVEL,
+  TWO_COLUMN_INDEX_LEVEL,
   expect,
   playToReview,
   serveLevel,
@@ -84,6 +85,21 @@ test.describe('accessibility @a11y', () => {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
       ).toBe(false);
+    });
+
+    test(`a level with two-column indexes at phone width in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 360, height: 740 });
+      await serveLevel(page, TWO_COLUMN_INDEX_LEVEL);
+      await checkLevel(page, testInfo, 'needle', 'two-column-index', colorScheme);
+      // The question with every way to read an index, which the review has passed.
+      await page.goto('/?level=needle');
+      await page.getByRole('button', { name: /^orders/ }).click();
+      await expect(page.getByRole('button', { name: /Index-only skip scan on/ })).toBeVisible();
+      expect(
+        await blockingViolations(page, testInfo, `two-column-index-${colorScheme}-access`),
+      ).toEqual([]);
     });
   }
 

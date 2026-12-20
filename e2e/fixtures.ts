@@ -118,6 +118,9 @@ export const LIMIT_LEVEL = 'authoring/fixtures/limit-level.json';
 /** The authored example with four tables, a star. It is not one of the game's levels. */
 export const STAR_LEVEL = 'authoring/fixtures/star-level.json';
 
+/** The authored example with two-column indexes. It is not one of the game's levels. */
+export const TWO_COLUMN_INDEX_LEVEL = 'authoring/fixtures/two-column-index-level.json';
+
 /**
  * Serves the level file `file` in place of the level `id`, so a test can play
  * a level that is not in the game. The build has each level in a chunk of its
