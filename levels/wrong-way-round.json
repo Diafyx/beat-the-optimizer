@@ -1,0 +1,175 @@
+{
+  "format": 3,
+  "id": "wrong-way-round",
+  "title": "Wrong way round",
+  "story": [
+    "It is 20 December. The depot wants every express parcel shipped since 13 December that has already been delivered.",
+    "A parcel takes about a week to arrive. The only index with the status has it second, after the date."
+  ],
+  "sql": "SELECT parcels.parcel_id, parcels.shipped_on, parcels.weight_grams\nFROM parcels\nWHERE parcels.shipped_on >= '2026-12-13'\n  AND parcels.status = 'delivered'\n  AND parcels.service = 'express'",
+  "tables": [
+    {
+      "name": "parcels",
+      "rows": 1000000,
+      "filter": "shipped_on >= '2026-12-13' AND status = 'delivered' AND service = 'express'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "parcel_id", "type": "integer", "stats": null },
+        {
+          "name": "shipped_on",
+          "type": "date",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 40,
+            "mostCommon": [
+              { "value": "2026-12-14", "frequency": 0.047483 },
+              { "value": "2026-12-15", "frequency": 0.047483 },
+              { "value": "2026-12-16", "frequency": 0.047483 },
+              { "value": "2026-12-17", "frequency": 0.047483 },
+              { "value": "2026-12-18", "frequency": 0.047483 },
+              { "value": "2026-12-19", "frequency": 0.047483 },
+              { "value": "2026-12-20", "frequency": 0.047483 },
+              { "value": "2026-11-11", "frequency": 0.023742 },
+              { "value": "2026-11-12", "frequency": 0.023742 },
+              { "value": "2026-11-13", "frequency": 0.023742 },
+              { "value": "2026-11-14", "frequency": 0.023742 },
+              { "value": "2026-11-16", "frequency": 0.023742 },
+              { "value": "2026-11-17", "frequency": 0.023742 },
+              { "value": "2026-11-18", "frequency": 0.023742 },
+              { "value": "2026-11-19", "frequency": 0.023742 },
+              { "value": "2026-11-20", "frequency": 0.023742 },
+              { "value": "2026-11-21", "frequency": 0.023742 },
+              { "value": "2026-11-23", "frequency": 0.023742 },
+              { "value": "2026-11-24", "frequency": 0.023742 },
+              { "value": "2026-11-25", "frequency": 0.023742 },
+              { "value": "2026-11-26", "frequency": 0.023742 },
+              { "value": "2026-11-27", "frequency": 0.023742 },
+              { "value": "2026-11-28", "frequency": 0.023742 },
+              { "value": "2026-11-30", "frequency": 0.023742 },
+              { "value": "2026-12-01", "frequency": 0.023742 },
+              { "value": "2026-12-02", "frequency": 0.023742 },
+              { "value": "2026-12-03", "frequency": 0.023742 },
+              { "value": "2026-12-04", "frequency": 0.023742 },
+              { "value": "2026-12-05", "frequency": 0.023741 },
+              { "value": "2026-12-07", "frequency": 0.023741 },
+              { "value": "2026-12-08", "frequency": 0.023741 },
+              { "value": "2026-12-09", "frequency": 0.023741 },
+              { "value": "2026-12-10", "frequency": 0.023741 },
+              { "value": "2026-12-11", "frequency": 0.023741 },
+              { "value": "2026-12-12", "frequency": 0.023741 },
+              { "value": "2026-11-15", "frequency": 0.00057 },
+              { "value": "2026-11-22", "frequency": 0.00057 },
+              { "value": "2026-11-29", "frequency": 0.00057 },
+              { "value": "2026-12-06", "frequency": 0.00057 },
+              { "value": "2026-12-13", "frequency": 0.00057 }
+            ],
+            "histogram": [],
+            "correlation": 0.031547416
+          }
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              { "value": "delivered", "frequency": 0.667619 },
+              { "value": "on the way", "frequency": 0.332381 }
+            ],
+            "histogram": [],
+            "correlation": 0.55590034
+          }
+        },
+        {
+          "name": "service",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              { "value": "standard", "frequency": 0.95 },
+              { "value": "express", "frequency": 0.05 }
+            ],
+            "histogram": [],
+            "correlation": 0.9046218
+          }
+        },
+        { "name": "weight_grams", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "parcels_pkey", "column": "parcel_id", "covers": false },
+        { "name": "parcels_service_idx", "column": "service", "covers": false },
+        {
+          "name": "parcels_shipped_on_status_idx",
+          "column": "shipped_on",
+          "second": { "column": "status", "filters": ["range", "="] },
+          "covers": false
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "parcels",
+        "filtered": 29,
+        "indexes": [
+          { "index": "parcels_pkey", "matched": 1000000 },
+          { "index": "parcels_service_idx", "matched": 50000 },
+          {
+            "index": "parcels_shipped_on_status_idx",
+            "matched": 570,
+            "skip": { "entries": 332951, "groups": 8 }
+          }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": []
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "parcels", "access": "index", "index": "parcels_service_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Index Scan",
+      "relation": "parcels",
+      "index": "parcels_service_idx",
+      "estimatedRows": 11114,
+      "estimatedCost": 6953.9,
+      "children": []
+    }
+  },
+  "costs": {
+    "best": 2312,
+    "optimizer": 200000,
+    "bestPlan": {
+      "first": { "table": "parcels", "access": "index", "index": "parcels_shipped_on_status_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "A third of the parcels were shipped since 13 December and two thirds have been delivered, so PostgreSQL multiplied the two and expected about 222,000 parcels to be both. The 50,000 express parcels looked like the better start. It read them through parcels_service_idx, and the plan costs 4 × 50,000 = 200,000.",
+    "But parcels shipped this week have not arrived yet. Only 570 are both, all from Sunday the 13th. parcels_shipped_on_status_idx has the date first, so they are not all in one place in it. A skip scan jumps to each of the 8 dates in turn and looks up the delivered parcels there: 4 × 8 = 32 for the jumps and 4 × 570 = 2,280 for the parcels, 2,312 in all.",
+    "An index whose first column isn't fixed to one value is not useless. Since version 18, PostgreSQL can skip from one value to the next, which is cheap when there are few values and each has many rows."
+  ]
+}

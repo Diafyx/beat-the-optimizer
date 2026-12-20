@@ -81,7 +81,10 @@ describe('shareText', () => {
         .slice(0, 4)
         .map((plan) => planCost(level, plan).total);
       const { optimizer, best } = level.costs;
-      const text = shareText({ puzzle: 1, costs, optimizer, best, url }).toLowerCase();
+      // The card's own words, which a column named "plan" would match.
+      const text = shareText({ puzzle: 1, costs, optimizer, best, url })
+        .replace(' with the perfect plan', '')
+        .toLowerCase();
       for (const word of [...words, ...names]) expect(text).not.toContain(word.toLowerCase());
     }
   });

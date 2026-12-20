@@ -1,0 +1,113 @@
+{
+  "format": 3,
+  "id": "too-many-to-skip",
+  "title": "Too many to skip",
+  "story": [
+    "Finance wants the customer behind every refunded order. About 245,000 customers have ordered.",
+    "One index has both columns the query needs, so a scan of it never has to visit the table. The other has only the status. Each order also stores a long address and a note."
+  ],
+  "sql": "SELECT orders.customer_id\nFROM orders\nWHERE orders.status = 'refunded'",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": "status = 'refunded'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "shipped", "frequency": 0.9 },
+              { "value": "pending", "frequency": 0.08 },
+              { "value": "refunded", "frequency": 0.02 }
+            ],
+            "histogram": [],
+            "correlation": 0.8179599
+          }
+        },
+        { "name": "address", "type": "text", "stats": null },
+        { "name": "note", "type": "text", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id", "covers": false },
+        { "name": "orders_status_idx", "column": "status", "covers": false },
+        {
+          "name": "orders_customer_id_status_idx",
+          "column": "customer_id",
+          "second": { "column": "status", "filters": [null, "="] },
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 20000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_status_idx", "matched": 20000 },
+          {
+            "index": "orders_customer_id_status_idx",
+            "matched": 20000,
+            "visits": 0,
+            "skip": { "entries": 1000000, "groups": 245376 }
+          }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": []
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_customer_id_status_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Index Only Scan",
+      "relation": "orders",
+      "index": "orders_customer_id_status_idx",
+      "estimatedRows": 20000,
+      "estimatedCost": 16184.42,
+      "children": []
+    }
+  },
+  "costs": {
+    "best": 80000,
+    "optimizer": 1000000,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_status_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL expected exactly 20,000 refunded orders. It chose an index-only scan of orders_customer_id_status_idx, which never visits the table. But that index is sorted by customer, and 245,376 customers have orders: a jump to each one costs more than reading on through the 980,000 entries that don't match. So the scan reads the whole index, 980,000 + 20,000 = 1,000,000, as much as reading the table.",
+    "orders_status_idx goes straight to the refunded orders and visits the table for each one's customer: 4 × 20,000 = 80,000.",
+    "PostgreSQL counts pages, and an index entry is far smaller than one of these long orders, so it reckoned that reading the whole index was cheaper than 20,000 visits to the table. This game counts rows and entries, so here the two cost models disagree. Either way, an index-only scan saves the visits to the table, not the reading of the index. A skip scan needs a first column with few values."
+  ]
+}

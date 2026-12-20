@@ -40,7 +40,7 @@ level:
   id: not-only-the-index
   title: Not only the index
   story:
-    - 'Finance wants the date and the amount of every payment since New Year. One index holds both.'
+    - 'Finance wants the date and the amount of every payment since New Year. The payments are spread evenly over the last thirteen months. One index holds both.'
     - 'VACUUM and ANALYZE ran yesterday evening. Last night a job exported one payment in twenty to the bookkeeper, and marked each of them as exported. The payments are stored in no particular order.'
   select:
     - { table: payments, column: paid_on }
@@ -50,8 +50,7 @@ level:
   joins: []
   orderBy: null
   locks: []
-  stats:
-    - { table: payments, column: paid_on }
+  stats: []
   explanation:
     - "payments_paid_on_amount_idx has both columns the query needs, so PostgreSQL chose an index-only scan. An index doesn't know whether a row is visible to the query. For that, PostgreSQL keeps a map of the pages where every row is visible to everyone, and VACUUM had just marked them all."
     - 'Then the job updated 50,000 payments. That is only one in twenty, but they are spread over the whole table, and a change to one row clears the mark of its page. Of the 893,879 payments since New Year, 779,303 were on a page without a mark, and the scan had to visit the table for each: 114,576 + 4 × 779,303 = 3,231,788. Reading every payment once costs 1,000,000.'
