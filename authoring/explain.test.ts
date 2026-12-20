@@ -443,3 +443,215 @@ describe('mapExplain with a LIMIT (ADR 0006, rule 9)', () => {
     expect(() => mapExplain(output(root), withLimit)).toThrow(new Error(message));
   });
 });
+
+describe('mapExplain with subqueries (ADR 0008, rule 9)', () => {
+  /** Maps `root` for a query with an EXISTS on orders and a NOT EXISTS on returns. */
+  const mapped = (root: unknown, covering: string[] = []) =>
+    mapExplain(
+      root,
+      false,
+      new Set(covering),
+      new Map([
+        ['orders', 'exists'],
+        ['returns', 'notExists'],
+      ]),
+    ).plan;
+  const join = (type: string, joinType: string, outer: Node, inner: Node): Node =>
+    node(type, { 'Join Type': joinType }, outer, inner);
+  const hashed = (strategy: Node, input: Node) => node('Aggregate', strategy, input);
+  const unique = (table: string) => hashed({ Strategy: 'Hashed' }, seq(table));
+  const bitmap = (table: string, name: string, cond?: string) =>
+    node(
+      'Bitmap Heap Scan',
+      { 'Relation Name': table, Alias: table },
+      node('Bitmap Index Scan', {
+        'Index Name': name,
+        ...(cond === undefined ? {} : { 'Index Cond': cond }),
+      }),
+    );
+  const scanOf = (table: string) => ({ table, access: 'seq' });
+  const refunded = { table: 'orders', access: 'index', index: 'orders_status_idx' };
+
+  it('maps a right semi-join to the semi-join, which joins the table of the EXISTS', () => {
+    expect(mapped(fixture('right-semi-join'))).toEqual({
+      first: scanOf('customers'),
+      steps: [{ join: 'hash', scan: refunded }],
+    });
+  });
+
+  it('starts from the table of an EXISTS whose rows were made unique', () => {
+    expect(mapped(fixture('unique-rows'))).toEqual({
+      first: refunded,
+      steps: [{ join: 'indexNestedLoop', table: 'customers', index: 'customers_pkey' }],
+    });
+  });
+
+  it('maps an anti-join that looks each row up in an index alone', () => {
+    const root = fixture('anti-join');
+    const anti = mapExplain(
+      root,
+      false,
+      new Set(['orders_customer_id_idx']),
+      new Map([['orders', 'notExists']]),
+    );
+    expect(anti.plan).toEqual({
+      first: scanOf('customers'),
+      steps: [{ join: 'indexNestedLoop', table: 'orders', index: 'orders_customer_id_idx' }],
+    });
+    expect(anti.explain.children.map(({ nodeType }) => nodeType)).toEqual([
+      'Seq Scan',
+      'Index Only Scan',
+    ]);
+  });
+
+  const customers = seq('customers');
+  it.each<[string, Node, string, string]>([
+    ['Hash Semi Join', join('Hash Join', 'Semi', customers, seq('orders')), 'hash', 'orders'],
+    ['Merge Semi Join', join('Merge Join', 'Semi', customers, seq('orders')), 'merge', 'orders'],
+    [
+      'Nested Loop Semi Join',
+      join('Nested Loop', 'Semi', customers, node('Materialize', {}, seq('orders'))),
+      'nestedLoop',
+      'orders',
+    ],
+    ['Hash Anti Join', join('Hash Join', 'Anti', customers, seq('returns')), 'hash', 'returns'],
+    [
+      'Hash Right Anti Join',
+      join('Hash Join', 'Right Anti', seq('returns'), node('Hash', {}, customers)),
+      'hash',
+      'returns',
+    ],
+    [
+      'Merge Right Anti Join',
+      join('Merge Join', 'Right Anti', seq('returns'), customers),
+      'merge',
+      'returns',
+    ],
+    [
+      'Nested Loop Anti Join',
+      join('Nested Loop', 'Anti', customers, seq('returns')),
+      'nestedLoop',
+      'returns',
+    ],
+  ])('maps a %s to the same method', (_, root, method, table) => {
+    expect(mapped(output(root))).toEqual({
+      first: scanOf('customers'),
+      steps: [{ join: method, scan: scanOf(table) }],
+    });
+  });
+
+  it('starts from unique rows on either side of a hash or merge join of two tables', () => {
+    const sorted = node('Unique', {}, node('Sort', {}, seq('orders')));
+    for (const [type, method] of [
+      ['Hash Join', 'hash'],
+      ['Merge Join', 'merge'],
+    ] as const) {
+      for (const [outer, inner] of [
+        [sorted, customers],
+        [customers, sorted],
+      ] as const) {
+        expect(mapped(output(join(type, 'Inner', outer, inner)))).toEqual({
+          first: scanOf('orders'),
+          steps: [{ join: method, scan: scanOf('customers') }],
+        });
+      }
+    }
+  });
+
+  it('joins more tables after a start from the subquery, another subquery included', () => {
+    const start = join('Hash Join', 'Inner', unique('orders'), customers);
+    const regions = join('Hash Join', 'Inner', seq('regions'), start);
+    expect(mapped(output(join('Hash Join', 'Right Anti', seq('returns'), regions)))).toEqual({
+      first: scanOf('orders'),
+      steps: ['customers', 'regions', 'returns'].map((table) => ({
+        join: 'hash',
+        scan: scanOf(table),
+      })),
+    });
+  });
+
+  const see = 'see "Authoring" in docs/level-spec.md';
+  const twoTables = join('Hash Join', 'Inner', customers, seq('regions'));
+  const notAtStart = (type: string) =>
+    `PostgreSQL makes the rows of orders unique and joins them to other tables with ${type}, but a plan can make rows unique only where it starts; ${see}`;
+  const ordinary = (type: string) =>
+    `PostgreSQL joins orders, which a subquery reads, with an ordinary ${type}: a unique index shows that its rows cannot repeat a value; ${see}`;
+  it.each<[string, Node, string]>([
+    [
+      'unique rows inside a nested loop',
+      join('Nested Loop', 'Inner', customers, unique('orders')),
+      notAtStart('Nested Loop'),
+    ],
+    [
+      'unique rows joined to a join',
+      join('Hash Join', 'Inner', twoTables, unique('orders')),
+      notAtStart('Hash Join'),
+    ],
+    [
+      'a join joined to unique rows',
+      join('Hash Join', 'Inner', unique('orders'), twoTables),
+      notAtStart('Hash Join'),
+    ],
+    [
+      'an ordinary join that ends with the table of the EXISTS',
+      join('Hash Join', 'Inner', customers, seq('orders')),
+      ordinary('Hash Join'),
+    ],
+    [
+      'an ordinary join that starts with the table of the EXISTS',
+      join('Nested Loop', 'Inner', seq('orders'), customers),
+      ordinary('Nested Loop'),
+    ],
+    [
+      'a bitmap scan that looks for a first match',
+      join(
+        'Nested Loop',
+        'Semi',
+        customers,
+        bitmap('orders', 'orders_customer_id_idx', '(customer_id = customers.customer_id)'),
+      ),
+      `PostgreSQL looks for the first match in orders with a Bitmap Heap Scan, which collects every match before it returns one; ${see}`,
+    ],
+    [
+      'a subquery that stays a filter',
+      node(
+        'Seq Scan',
+        { 'Relation Name': 'customers', Alias: 'customers' },
+        { ...seq('orders'), 'Parent Relationship': 'SubPlan', 'Subplan Name': 'SubPlan 1' },
+      ),
+      `PostgreSQL runs a subquery as a filter, a SubPlan, instead of joining its table; ${see}`,
+    ],
+    [
+      'a semi-join to a table that no EXISTS reads',
+      join('Hash Join', 'Semi', customers, seq('returns')),
+      'The Semi Hash Join does not join the table of an EXISTS on its own',
+    ],
+    [
+      'an anti-join to a join',
+      join('Hash Join', 'Anti', customers, join('Hash Join', 'Inner', customers, seq('regions'))),
+      'The Anti Hash Join does not join the table of a NOT EXISTS on its own',
+    ],
+    [
+      'an outer join',
+      join('Hash Join', 'Left', customers, seq('regions')),
+      'Hash Join is a Left join, which the plan space does not have',
+    ],
+    [
+      'unique rows of a table in no subquery',
+      join('Hash Join', 'Inner', unique('customers'), seq('regions')),
+      "Aggregate makes rows unique that are not those of an EXISTS's table, which the plan space does not have",
+    ],
+    [
+      'unique rows of a join',
+      node('Unique', {}, join('Hash Join', 'Semi', customers, seq('orders'))),
+      "Unique makes rows unique that are not those of an EXISTS's table, which the plan space does not have",
+    ],
+  ])('fails on %s', (_, root, message) => {
+    expect(() => mapped(output(root))).toThrow(new Error(message));
+  });
+
+  it('maps a bitmap scan of the subquery that a hash join reads in full', () => {
+    const root = join('Hash Join', 'Semi', customers, bitmap('orders', 'orders_status_idx'));
+    expect(mapped(output(root)).steps).toEqual([{ join: 'hash', scan: refunded }]);
+  });
+});

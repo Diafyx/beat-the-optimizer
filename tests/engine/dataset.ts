@@ -24,6 +24,7 @@ import type {
 } from '../../src/engine/level.ts';
 import { ceilLog2 } from '../../src/engine/math.ts';
 import { generate } from '../../authoring/generate.ts';
+import { subqueryField } from '../../authoring/query.ts';
 import type { Spec } from '../../authoring/spec.ts';
 import { joinPredicate, joinPredicates, planCost } from '../../src/engine/cost.ts';
 import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
@@ -914,6 +915,7 @@ export function datasetOf(spec: Spec): Dataset {
   return {
     tables: spec.tables.map((table, i) => ({
       name: table.name,
+      ...subqueryField(spec, table.name),
       columns: data[i]?.columns ?? [],
       rows: (data[i]?.rows ?? []).map((row) =>
         row.map((value) => {

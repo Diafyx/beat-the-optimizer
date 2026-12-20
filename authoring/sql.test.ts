@@ -145,12 +145,9 @@ describe('an index on two columns', () => {
 });
 
 describe('analyzeSql', () => {
-  it('runs VACUUM too only when an index has two columns', () => {
-    expect(analyzeSql(example)).toBe('ANALYZE "customers", "orders"');
-    expect(analyzeSql(pairs([{ name: 'v_idx', column: 'day' }]))).toBe('ANALYZE "visits"');
-    expect(analyzeSql(pairs([{ name: 'v_idx', column: 'day', second: 'shop' }]))).toBe(
-      'VACUUM ANALYZE "visits"',
-    );
+  it('runs VACUUM too only when it is asked to', () => {
+    expect(analyzeSql(example, false)).toBe('ANALYZE "customers", "orders"');
+    expect(analyzeSql(example, true)).toBe('VACUUM ANALYZE "customers", "orders"');
   });
 });
 

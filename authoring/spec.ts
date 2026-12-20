@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parse } from 'yaml';
-import type { ColumnRef, JoinPredicate, Lock } from '../src/engine/level.ts';
+import type { ColumnRef, JoinPredicate, Lock, Subquery } from '../src/engine/level.ts';
 import { connectedSets } from '../src/engine/validate.ts';
 
 export type Value = string | number;
@@ -75,6 +75,12 @@ export type Filter = (
   | { readonly column: string; readonly op: 'in'; readonly values: readonly Value[] }
 ) & { readonly expression?: Expression };
 
+/** A table that a subquery reads. Its filters and its join are inside the subquery (ADR 0008). */
+export interface SubquerySpec {
+  readonly table: string;
+  readonly kind: Subquery;
+}
+
 /** The puzzle around the dataset: its text, and the parts of its query. */
 export interface LevelSpec {
   readonly id: string;
@@ -83,6 +89,8 @@ export interface LevelSpec {
   readonly select: readonly ColumnRef[];
   readonly filters: readonly (Filter & { readonly table: string })[];
   readonly joins: readonly JoinPredicate[];
+  /** The query's EXISTS and NOT EXISTS, if it has any. */
+  readonly subqueries?: readonly SubquerySpec[];
   readonly orderBy: ColumnRef | null;
   /** The query's LIMIT, if it has one (ADR 0006). */
   readonly limit?: number;
@@ -106,6 +114,18 @@ export interface Spec extends Dataset {
 /** Whether some index has two columns, so that ADR 0007's rules score the level. */
 export const hasTwoColumnIndex = ({ tables }: Pick<Dataset, 'tables'>): boolean =>
   tables.some(({ indexes }) => indexes.some(({ second }) => second !== undefined));
+
+/** The subquery that reads `table`, if one does. */
+export const subqueryOf = ({ subqueries }: LevelSpec, table: string): Subquery | undefined =>
+  subqueries?.find((subquery) => subquery.table === table)?.kind;
+
+/**
+ * Whether the level says which indexes cover the query, so that an index-only
+ * scan is scored as one: with an index on two columns (ADR 0007, rule 5) or a
+ * subquery (ADR 0008, rule 6).
+ */
+export const scoresIndexOnly = (spec: Spec): boolean =>
+  hasTwoColumnIndex(spec) || spec.level.subqueries !== undefined;
 
 const schema = (name: string): object =>
   JSON.parse(readFileSync(new URL(`../schema/${name}`, import.meta.url), 'utf8')) as object;
@@ -134,8 +154,51 @@ const fits = (type: ColumnSpec['type'], value: Value): boolean =>
     ? typeof value === 'number'
     : typeof value === 'string' && (type === 'text' || !Number.isNaN(dayNumber(value)));
 
+/** What the schema cannot check about subqueries: where each can be in the query (ADR 0008). */
+function subqueryProblems({ tables, level }: Spec): string[] {
+  const found: string[] = [];
+  const subqueries = level.subqueries ?? [];
+  for (const name of repeated(subqueries.map(({ table }) => table))) {
+    found.push(`More than one subquery reads ${name}`);
+  }
+  for (const { table } of subqueries) {
+    if (!tables.some(({ name }) => name === table)) {
+      found.push(`A subquery reads ${table}, which is not a table`);
+      continue;
+    }
+    const partners = new Set(
+      level.joins.flatMap(({ left, right }) =>
+        left.table === table ? [right.table] : right.table === table ? [left.table] : [],
+      ),
+    );
+    if (partners.size !== 1) {
+      found.push(
+        `A subquery reads ${table}, so it is joined to one table, not ${String(partners.size)}`,
+      );
+    }
+    for (const partner of partners) {
+      if (subqueryOf(level, partner) !== undefined) {
+        found.push(
+          `A subquery reads ${table}, so it cannot be joined to ${partner}, which another reads`,
+        );
+      }
+    }
+    for (const { column } of level.select.filter((ref) => ref.table === table)) {
+      found.push(`select names ${table}.${column}, which only a subquery reads`);
+    }
+    if (level.orderBy?.table === table) {
+      found.push(`orderBy names ${table}.${level.orderBy.column}, which only a subquery reads`);
+    }
+  }
+  if (level.limit !== undefined && subqueries.length > 0) {
+    found.push('A level with a LIMIT has no subquery');
+  }
+  return found;
+}
+
 /** What the schema cannot check in the level section: references and the join tree. */
-function levelProblems({ tables, level }: Spec): string[] {
+function levelProblems(spec: Spec): string[] {
+  const { tables, level } = spec;
   const found: string[] = [];
   const table = (name: string) => tables.find((candidate) => candidate.name === name);
   const column = (where: string, { table: name, column: wanted }: ColumnRef) => {
@@ -214,7 +277,7 @@ function levelProblems({ tables, level }: Spec): string[] {
   if (level.limit !== undefined && hasTwoColumnIndex({ tables })) {
     found.push('A level with a LIMIT has no index on two columns');
   }
-  return found;
+  return [...found, ...subqueryProblems(spec)];
 }
 
 /** What the schema cannot check: names, references and ranges. */

@@ -1,14 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import {
-  EXAMPLE,
-  LIMIT_EXAMPLE,
-  STAR_EXAMPLE,
-  TWO_COLUMN_INDEX_EXAMPLE,
-  authoringTargets,
-  retry,
-} from '../../scripts/lib/authoring.ts';
+import { EXAMPLES, authoringTargets, retry } from '../../scripts/lib/authoring.ts';
 
 describe('authoringTargets', () => {
   it('writes the examples, then one level file per spec, in name order', () => {
@@ -19,22 +12,14 @@ describe('authoringTargets', () => {
         ['levels/one.json', 'levels/two.json'],
       ),
     ).toEqual([
-      EXAMPLE,
-      LIMIT_EXAMPLE,
-      STAR_EXAMPLE,
-      TWO_COLUMN_INDEX_EXAMPLE,
+      ...EXAMPLES,
       { spec: 'levels/specs/one.yaml', level: 'levels/one.json' },
       { spec: 'levels/specs/two.yaml', level: 'levels/two.json' },
     ]);
   });
 
   it('writes only the examples when there are no specs', () => {
-    expect(authoringTargets([], [], [])).toEqual([
-      EXAMPLE,
-      LIMIT_EXAMPLE,
-      STAR_EXAMPLE,
-      TWO_COLUMN_INDEX_EXAMPLE,
-    ]);
+    expect(authoringTargets([], [], [])).toEqual(EXAMPLES);
   });
 
   it('fails on a level file with no spec', () => {
@@ -80,7 +65,7 @@ describe('retry', () => {
 describe('the levels artifact', () => {
   it("holds every example's level file, so `gh run download` brings each one back", () => {
     const workflow = readFileSync('.github/workflows/authoring.yml', 'utf8');
-    for (const { level } of [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, TWO_COLUMN_INDEX_EXAMPLE]) {
+    for (const { level } of EXAMPLES) {
       expect(workflow).toContain(`            ${level}\n`);
     }
   });

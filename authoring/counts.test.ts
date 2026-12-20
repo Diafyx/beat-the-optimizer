@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Cardinalities, Index, Level, Scoring } from '../src/engine/level.ts';
+import type { Cardinalities, Index, Level, Scoring, Subquery } from '../src/engine/level.ts';
 import { validateLevel } from '../src/engine/validate.ts';
 import {
   checkMarked,
@@ -585,5 +585,105 @@ describe('measureStops (ADR 0006, rule 8)', () => {
     ['a missing value', { k: 1 }, 'The stop query returned undefined for c0'],
   ])('fails when the stop query returns %s', (_, stop, message) => {
     expect(() => stops(single, scoringOf(single, 2), stop)).toThrow(message);
+  });
+});
+
+describe('measure with subqueries (ADR 0008, rule 8)', () => {
+  /** c is joined to b, and a subquery reads b, where only rows with x = 1 match. */
+  const withSubquery = (subquery: Subquery): Query => ({
+    tables: [
+      { name: 'c', filters: [{ column: 'city', op: '=', value: 'X' }], indexes: [] },
+      {
+        name: 'b',
+        subquery,
+        filters: [{ column: 'x', op: '=', value: 1 }],
+        indexes: [{ name: 'b_c_id_idx', column: 'c_id', covers: false }],
+      },
+    ],
+    joins: [{ left: { table: 'b', column: 'c_id' }, right: { table: 'c', column: 'id' } }],
+  });
+  const inside = 'SELECT 1 FROM "b" WHERE "c"."id" = "b"."c_id" AND "b"."x" = 1';
+  const firstMatch =
+    'SELECT coalesce(sum("b"."first match"), 0) FROM "c", (SELECT "b"."c_id", min("row place") AS "first match" FROM (SELECT "b"."c_id", row_number() OVER (ORDER BY "b".ctid) AS "row place" FROM "b" WHERE "b"."x" = 1) AS "b" GROUP BY "b"."c_id") AS "b" WHERE "c"."id" = "b"."c_id" AND "c"."city" = \'X\'';
+  const lookup =
+    'SELECT count(*) FROM (SELECT count(*) FILTER (WHERE "c"."id" = "b"."c_id" AND "b"."x" = 1) OVER (PARTITION BY "c".ctid ORDER BY "b"."c_id", "b".ctid ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS "matches before" FROM "c", "b" WHERE "c"."id" = "b"."c_id" AND "c"."city" = \'X\') AS "entries" WHERE "matches before" = 0';
+  const filteredC = 'SELECT count(*) FROM "c" WHERE "c"."city" = \'X\'';
+
+  it.each<[Subquery, string, number]>([
+    // 10 rows of c, of which 4 have a match in the 7 filtered rows of b, at
+    // places that add up to 9: 4 stop there, and 6 read all 7.
+    ['exists', `${filteredC} AND EXISTS (${inside})`, 4],
+    ['notExists', `${filteredC} AND NOT EXISTS (${inside})`, 6],
+  ])('counts the first matches of a table in %s', (subquery, joined, rows) => {
+    const results = new Map([
+      [filteredC, 10],
+      ['SELECT count(*) FROM "b" WHERE "b"."x" = 1', 7],
+      ['SELECT count(*) FROM "b"', 20],
+      ['SELECT count(*) FROM (SELECT DISTINCT "b"."c_id" FROM "b" WHERE "b"."x" = 1) AS "b"', 5],
+      [joined, rows],
+      [lookup, 12],
+      [firstMatch, 9],
+    ]);
+    const { scans, joins, lookups, searches } = measure(
+      withSubquery(subquery),
+      (sql) => results.get(sql) ?? NaN,
+    );
+    expect(scans[1]).toEqual({
+      table: 'b',
+      filtered: 7,
+      ...(subquery === 'exists' ? { unique: 5 } : {}),
+      indexes: [{ index: 'b_c_id_idx', matched: 20 }],
+    });
+    expect(joins).toEqual([{ tables: ['c', 'b'], rows }]);
+    expect(lookups).toEqual([{ outer: ['c'], index: 'b_c_id_idx', fetched: 12 }]);
+    expect(searches).toEqual([{ outer: ['c'], table: 'b', compared: 9 + 6 * 7 }]);
+  });
+
+  it('looks up from the unique rows of an EXISTS, but from no NOT EXISTS alone', () => {
+    const lookups = (subquery: Subquery) => {
+      const [c, b] = withSubquery(subquery).tables;
+      const { joins } = withSubquery(subquery);
+      const indexed = { ...c, indexes: [{ name: 'c_pkey', column: 'id', covers: true }] };
+      const { sql, cardinalities } = record({ tables: [indexed, b] as QueryTable[], joins });
+      return { sql, outers: cardinalities.lookups.map(({ outer }) => outer.join(', ')) };
+    };
+    const exists = lookups('exists');
+    const fromUnique =
+      'SELECT count(*) FROM (SELECT DISTINCT "b"."c_id" FROM "b" WHERE "b"."x" = 1) AS "b", "c" WHERE "b"."c_id" = "c"."id"';
+    expect(exists.outers).toEqual(['c', 'b']);
+    expect(exists.sql).toContain(fromUnique);
+    expect(exists.sql).toContain(
+      `${fromUnique} AND ("c".ctid::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map('"c"') WHERE NOT all_visible)`,
+    );
+    expect(lookups('notExists').outers).toEqual(['c']);
+  });
+
+  it('counts the visits up to the first match, in index order', () => {
+    const [c, b] = withSubquery('exists').tables;
+    const index: Index = {
+      name: 'b_c_id_x_idx',
+      column: 'c_id',
+      second: { column: 'x', filters: [null, '='] },
+      covers: true,
+    };
+    const { sql } = record({
+      tables: [c, { ...b, indexes: [index] }] as QueryTable[],
+      joins: withSubquery('exists').joins,
+    });
+    expect(sql).toContain(
+      'SELECT count(*) FROM (SELECT count(*) FILTER (WHERE "c"."id" = "b"."c_id" AND "b"."x" = 1) OVER (PARTITION BY "c".ctid ORDER BY "b"."c_id", "b"."x", "b".ctid ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS "matches before", ("b".ctid::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map(\'"b"\') WHERE NOT all_visible) AS "visited" FROM "c", "b" WHERE "c"."id" = "b"."c_id" AND "c"."city" = \'X\' AND "b"."x" = 1) AS "entries" WHERE "matches before" = 0 AND "visited"',
+    );
+  });
+
+  it('matches two join columns together, and one column only once', () => {
+    const { tables, joins } = withSubquery('exists');
+    const on = (column: string) => ({
+      left: { table: 'b', column },
+      right: { table: 'c', column: 'region' },
+    });
+    const uniqueOn = (column: string) =>
+      record({ tables, joins: [...joins, on(column)] }).sql.find((sql) => sql.includes('DISTINCT'));
+    expect(uniqueOn('region')).toContain('(SELECT DISTINCT "b"."c_id", "b"."region" FROM "b"');
+    expect(uniqueOn('c_id')).toContain('(SELECT DISTINCT "b"."c_id" FROM "b"');
   });
 });

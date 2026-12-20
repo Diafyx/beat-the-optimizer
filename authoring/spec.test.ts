@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse, stringify } from 'yaml';
-import { dayNumber, hasTwoColumnIndex, parseSpec } from './spec.ts';
+import { dayNumber, hasTwoColumnIndex, parseSpec, scoresIndexOnly, subqueryOf } from './spec.ts';
 
 const exampleText = readFileSync(new URL('fixtures/example-spec.yaml', import.meta.url), 'utf8');
 
@@ -336,6 +336,91 @@ describe('parseSpec', () => {
         '  orders.customer_id references shops.customer_id, which is not a column of an earlier table',
         '  orders.currency follows shops.country, which is not a column',
       ].join('\n'),
+    );
+  });
+});
+
+describe('parseSpec with subqueries (ADR 0008)', () => {
+  const fixtureText = (name: string) =>
+    readFileSync(new URL(`fixtures/${name}-spec.yaml`, import.meta.url), 'utf8');
+  type LevelYaml = Record<string, unknown> & { joins: unknown[] };
+  /** The NOT EXISTS example (regions, customers and orders) with its level changed. */
+  const changed = (change: (level: LevelYaml) => void): string => {
+    const spec = parse(fixtureText('not-exists')) as { level: LevelYaml };
+    change(spec.level);
+    return stringify(spec);
+  };
+  const reads = (...tables: string[]) => tables.map((table) => ({ table, kind: 'exists' }));
+
+  it('reads which table is in an EXISTS and which in a NOT EXISTS', () => {
+    expect(subqueryOf(parseSpec(fixtureText('exists')).level, 'orders')).toBe('exists');
+    const { level: other } = parseSpec(fixtureText('not-exists'));
+    expect(['regions', 'customers', 'orders'].map((table) => subqueryOf(other, table))).toEqual([
+      undefined,
+      undefined,
+      'notExists',
+    ]);
+    expect(subqueryOf(parseSpec(exampleText).level, 'orders')).toBeUndefined();
+  });
+
+  it('scores index-only scans with a subquery or an index on two columns', () => {
+    const scores = (text: string) => scoresIndexOnly(parseSpec(text));
+    expect(scores(exampleText)).toBe(false);
+    expect(scores(fixtureText('two-column-index'))).toBe(true);
+    expect(scores(fixtureText('exists'))).toBe(true);
+  });
+
+  it.each<[string, (level: LevelYaml) => void, string[]]>([
+    [
+      'an empty list of subqueries',
+      (spec) => (spec['subqueries'] = []),
+      ['spec/level/subqueries must NOT have fewer than 1 items'],
+    ],
+    [
+      'two subqueries on one table',
+      (spec) => (spec['subqueries'] = reads('orders', 'orders')),
+      ['More than one subquery reads orders'],
+    ],
+    [
+      'a subquery on a missing table',
+      (spec) => (spec['subqueries'] = reads('returns')),
+      ['A subquery reads returns, which is not a table'],
+    ],
+    [
+      'a subquery in the middle of the joins, with columns the query returns and sorts by',
+      (spec) => {
+        spec['subqueries'] = reads('customers');
+        spec['orderBy'] = { table: 'customers', column: 'customer_id' };
+      },
+      [
+        'A subquery reads customers, so it is joined to one table, not 2',
+        'select names customers.customer_id, which only a subquery reads',
+        'orderBy names customers.customer_id, which only a subquery reads',
+      ],
+    ],
+    [
+      'two subqueries joined to each other',
+      (spec) => {
+        spec['subqueries'] = reads('orders', 'customers');
+        spec['select'] = [{ table: 'regions', column: 'region_id' }];
+      },
+      [
+        'A subquery reads orders, so it cannot be joined to customers, which another reads',
+        'A subquery reads customers, so it is joined to one table, not 2',
+        'A subquery reads customers, so it cannot be joined to orders, which another reads',
+      ],
+    ],
+  ])('rejects %s', (_, change, found) => {
+    expect(() => parseSpec(changed(change))).toThrow(
+      new Error(`Invalid level spec:\n${found.map((problem) => `  ${problem}`).join('\n')}`),
+    );
+  });
+
+  it('rejects a subquery with a LIMIT', () => {
+    const spec = parse(fixtureText('exists')) as { level: LevelYaml };
+    spec.level['limit'] = 5;
+    expect(() => parseSpec(stringify(spec))).toThrow(
+      new Error('Invalid level spec:\n  A level with a LIMIT has no subquery'),
     );
   });
 });

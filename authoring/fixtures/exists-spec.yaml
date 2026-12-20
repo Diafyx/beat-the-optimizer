@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+# A small spec with an EXISTS and indexes on one column, for the tests: integer
+# columns only, so a test can measure its counts on the generated rows and
+# compare them with what PostgreSQL measured (authoring/subquery-check.test.ts).
+# Real level specs are in levels/specs/.
+seed: 152
+tables:
+  - name: customers
+    rows: 200
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: tier
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 3 }
+            - { value: 2, weight: 1 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 300
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: status
+        type: integer
+        values: { kind: uniform, min: 1, max: 3 }
+      - name: day
+        type: integer
+        values: { kind: uniform, min: 1, max: 30 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 100 }
+    indexes:
+      # Has every column that the subquery uses, so it is read without the table.
+      - { name: orders_customer_id_idx, column: customer_id }
+afterAnalyze:
+  # Changes no value, but moves the row to the end of the table, and the pages
+  # that held and now hold it are no longer marked in the visibility map.
+  - UPDATE orders SET amount = amount WHERE order_id = 100
+level:
+  id: tier-2-with-an-order
+  title: Tier 2 with an order
+  story:
+    - A hand-written example of a level with an EXISTS. It is not one of the game's levels.
+    - List the customers of tier 2 who have ordered.
+  select:
+    - { table: customers, column: customer_id }
+  filters:
+    - { table: customers, column: tier, op: '=', value: 2 }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: exists }
+  orderBy: { table: customers, column: customer_id }
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.
