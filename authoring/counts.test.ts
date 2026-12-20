@@ -16,7 +16,7 @@ const example = JSON.parse(
 ) as Level;
 
 describe('the pages that VACUUM left unmarked', () => {
-  it('counts them in each table', () => {
+  it('counts those with rows in each table', () => {
     const table = (name: string) => ({
       name,
       rows: 1,
@@ -25,9 +25,9 @@ describe('the pages that VACUUM left unmarked', () => {
       indexes: [],
     });
     const spec = { seed: 1, tables: [table('a'), table('b')], afterAnalyze: [] };
-    expect(unmarkedPagesSql(spec)).toBe(
-      `SELECT json_build_object('a', (SELECT count(*) FROM public.pg_visibility_map('"a"') WHERE NOT all_visible), 'b', (SELECT count(*) FROM public.pg_visibility_map('"b"') WHERE NOT all_visible))`,
-    );
+    const pages = (name: string) =>
+      `'${name}', (SELECT count(DISTINCT ("${name}".ctid::text::point)[0]::bigint) FROM "${name}" WHERE ("${name}".ctid::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map('"${name}"') WHERE NOT all_visible))`;
+    expect(unmarkedPagesSql(spec)).toBe(`SELECT json_build_object(${pages('a')}, ${pages('b')})`);
   });
 
   it('accepts tables with every page marked', () => {

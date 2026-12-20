@@ -222,7 +222,7 @@ variables of a superuser. It:
 3. runs `ANALYZE` on the tables, then `after-analyze.sql`. In a level with an
    index on two columns, it runs `CHECKPOINT` and `VACUUM ANALYZE` instead of
    `ANALYZE`. `VACUUM` doesn't mark a page as visible while a checkpoint writes
-   it, so authoring fails if a page is left unmarked;
+   it, so authoring fails if a page with rows is left unmarked;
 4. reads the PostgreSQL version, the settings, the statistics of the
    `level.stats` columns, `EXPLAIN (FORMAT JSON)` of the level's query, and the
    true counts. With a `LIMIT`, it then measures each stop that
