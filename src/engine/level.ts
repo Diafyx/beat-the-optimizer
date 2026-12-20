@@ -1,5 +1,5 @@
 /**
- * Types for a level file, matching schema/level.schema.json (formats 1 to 3).
+ * Types for a level file, matching schema/level.schema.json (formats 1 to 4).
  * docs/level-format.md explains each field.
  */
 
@@ -27,24 +27,29 @@ export interface Column {
 /** How the query filters a column: to one value, to a list of them, or to a range. */
 export type FilterKind = '=' | 'in' | 'range';
 
-/** A B-tree index on one column, or in format 3 on one or two (ADR 0007). */
+/** A B-tree index on one column, or in formats 3 and 4 on one or two (ADR 0007). */
 export interface Index {
   readonly name: string;
   /** Its only column, or its first. */
   readonly column: string;
-  /** Format 3 only: the second column. */
+  /** Formats 3 and 4 only: the second column. */
   readonly second?: {
     readonly column: string;
     /** The query's filter on the first column, then on the second; null for none. */
     readonly filters: readonly [FilterKind | null, FilterKind | null];
   };
-  /** Format 3 only: it has every column of its table that the query uses. */
+  /** Formats 3 and 4 only: it has every column of its table that the query uses. */
   readonly covers?: boolean;
 }
+
+/** The subquery that reads a table: `EXISTS` or `NOT EXISTS` (ADR 0008). */
+export type Subquery = 'exists' | 'notExists';
 
 export interface Table {
   readonly name: string;
   readonly rows: number;
+  /** Format 4 only, for a table that a subquery reads. */
+  readonly subquery?: Subquery;
   readonly filter: string | null;
   readonly storedOrder: string | null;
   readonly columns: readonly Column[];
@@ -91,6 +96,8 @@ export interface IndexCardinality {
 export interface ScanCardinality {
   readonly table: string;
   readonly filtered: number;
+  /** A table in an EXISTS: the different join column values among the filtered rows. */
+  readonly unique?: number;
   readonly indexes: readonly IndexCardinality[];
 }
 
@@ -105,6 +112,16 @@ export interface LookupCardinality {
   readonly fetched: number;
   /** An index that covers the query: the fetched rows on pages changed since VACUUM. */
   readonly visits?: number;
+}
+
+/**
+ * A nested loop that looks for the first match of each `outer` row among the
+ * filtered rows of a subquery's table (ADR 0008, rule 3).
+ */
+export interface SearchCardinality {
+  readonly outer: readonly string[];
+  readonly table: string;
+  readonly compared: number;
 }
 
 /**
@@ -159,6 +176,8 @@ export interface Cardinalities {
   readonly scans: readonly ScanCardinality[];
   readonly joins: readonly JoinCardinality[];
   readonly lookups: readonly LookupCardinality[];
+  /** Format 4 only: one per subquery's table and set of tables it can join. */
+  readonly searches?: readonly SearchCardinality[];
   /** Format 2 only: one stop per stream a plan can stop in. */
   readonly stops?: readonly Stop[];
 }
@@ -186,7 +205,7 @@ export interface Costs {
 }
 
 /** A table as the cost model reads it. */
-export type ScoredTable = Pick<Table, 'name' | 'rows' | 'storedOrder' | 'indexes'>;
+export type ScoredTable = Pick<Table, 'name' | 'rows' | 'subquery' | 'storedOrder' | 'indexes'>;
 
 /**
  * What the cost model reads from a level: enough to score any plan, before
@@ -201,8 +220,11 @@ export interface Scoring {
 }
 
 export interface Level {
-  /** 3 when an index has two columns, 2 when the query has a LIMIT, else 1. */
-  readonly format: 1 | 2 | 3;
+  /**
+   * 4 when the query has an EXISTS or a NOT EXISTS, else 3 when an index has
+   * two columns, 2 when the query has a LIMIT, else 1.
+   */
+  readonly format: 1 | 2 | 3 | 4;
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];

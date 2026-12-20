@@ -66,6 +66,12 @@
         <li>every join also costs the rows it returns.</li>
       </ul>
       <p>
+        <code>EXISTS</code> and <code>NOT EXISTS</code> only ask whether a match exists. So a nested
+        loop and an index nested loop leave each outer row at its first match, and cost only the
+        rows they touched before then. With <code>EXISTS</code>, a plan can also start from the
+        subquery: it makes those rows unique first, which costs 1 per row.
+      </p>
+      <p>
         With <code>LIMIT</code> <var>k</var>, a plan stops once it has returned <var>k</var> rows,
         and each operator costs only the rows it touched before then. A sort, the hashed side of a
         hash join and the inner side of a nested loop still read all of their input first, so a plan

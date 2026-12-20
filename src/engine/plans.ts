@@ -1,6 +1,7 @@
 /**
  * The plan space from docs/cost-model.md: every left-deep join order without
- * cross products, every access path and every join method. A level has at
+ * cross products, every access path and every join method. No plan starts from
+ * the table of a NOT EXISTS (ADR 0008, rule 5). A level has at
  * most four tables, so enumerating it is cheap and the best plan is exact.
  */
 import { joinPredicates, planCost, type PlanCost } from './cost.ts';
@@ -69,15 +70,17 @@ function extend(level: Scoring, plan: Plan, remaining: readonly ScoredTable[]): 
  * by first table, then access path, then each step in the order above.
  */
 export function enumeratePlans(level: Scoring): Plan[] {
-  return level.tables.flatMap((first) =>
-    scans(first).flatMap((scan) =>
-      extend(
-        level,
-        { first: scan, steps: [] },
-        level.tables.filter((table) => table !== first),
+  return level.tables
+    .filter(({ subquery }) => subquery !== 'notExists')
+    .flatMap((first) =>
+      scans(first).flatMap((scan) =>
+        extend(
+          level,
+          { first: scan, steps: [] },
+          level.tables.filter((table) => table !== first),
+        ),
       ),
-    ),
-  );
+    );
 }
 
 const sameScan = (a: Scan, b: Scan): boolean =>

@@ -2,10 +2,11 @@
  * Tiny in-memory datasets for testing the cost model against real rows.
  *
  * levelFrom measures a dataset the way the authoring pipeline does, from the
- * definitions in docs/level-format.md, ADR 0006 (rule 8) and ADR 0007 (rule 9). simulate runs a
- * plan over the rows, pulling one row at a time like PostgreSQL's executor,
- * and counts what each operator touches under the cost model's rules. The
- * engine's costs, from the counts alone, must match the simulation.
+ * definitions in docs/level-format.md, ADR 0006 (rule 8), ADR 0007 (rule 9)
+ * and ADR 0008 (rule 8). simulate runs a plan over the rows, pulling one row
+ * at a time like PostgreSQL's executor, and counts what each operator touches
+ * under the cost model's rules. The engine's costs, from the counts alone, must
+ * match the simulation.
  */
 import type {
   ColumnRef,
@@ -18,6 +19,7 @@ import type {
   Plan,
   Scan,
   Stop,
+  Subquery,
   Table,
 } from '../../src/engine/level.ts';
 import { ceilLog2 } from '../../src/engine/math.ts';
@@ -52,6 +54,8 @@ export interface DataTable {
   readonly filters: readonly DataFilter[];
   /** The rows on pages changed since the last VACUUM, by number; none if not given. */
   readonly changed?: readonly number[];
+  /** The subquery that reads the table, if one does. */
+  readonly subquery?: Subquery;
 }
 
 export interface Dataset {
@@ -122,8 +126,64 @@ function atMost(a: readonly number[], b: readonly number[]): boolean {
 const compare = (a: readonly number[], b: readonly number[]): number =>
   atMost(a, b) ? (atMost(b, a) ? 0 : -1) : 1;
 
-/** The filtered rows of `names` that their join predicates connect. */
+/** The first row of `rows` for each set of values in `columns`. */
+function uniqueRows(
+  data: Dataset,
+  name: string,
+  rows: readonly number[],
+  columns: readonly string[],
+): number[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const values = columns.map((column) => value(data, name, row, column)).join();
+    return !seen.has(values) && seen.add(values).size > 0;
+  });
+}
+
+/** The columns a subquery's table is joined on. */
+const joinColumns = (data: Dataset, name: string): string[] =>
+  data.joins
+    .flatMap(({ left, right }) => [left, right])
+    .flatMap((ref) => (ref.table === name ? [ref.column] : []));
+
+/**
+ * The filtered rows of `names` that their join predicates connect. A
+ * subquery's table keeps or removes rows of the others and adds no row of its
+ * own, here row -1; alone, it has its unique rows.
+ */
 function joinRows(data: Dataset, names: readonly string[]): Tuple[] {
+  const subqueries = names.filter((name) => table(data, name).subquery !== undefined);
+  const [only] = subqueries;
+  if (only !== undefined && names.length === 1) {
+    const rows = rowNumbers(table(data, only)).filter((row) => passes(data, only, row));
+    return uniqueRows(data, only, rows, joinColumns(data, only)).map((row) => ({ [only]: row }));
+  }
+  return subqueries.reduce(
+    (tuples, name) => {
+      const t = table(data, name);
+      const rows = rowNumbers(t).filter((row) => passes(data, name, row));
+      const predicates = joinPredicates({ joins: data.joins }, names, name);
+      return tuples
+        .filter(
+          (tuple) =>
+            rows.some((row) =>
+              predicates.every(
+                ([l, r]) => value(data, name, row, r.column) === valueAt(data, tuple, l),
+              ),
+            ) ===
+            (t.subquery === 'exists'),
+        )
+        .map((tuple) => ({ ...tuple, [name]: -1 }));
+    },
+    innerRows(
+      data,
+      names.filter((name) => !subqueries.includes(name)),
+    ),
+  );
+}
+
+/** The filtered rows of `names`, none in a subquery, that their join predicates connect. */
+function innerRows(data: Dataset, names: readonly string[]): Tuple[] {
   let tuples: Tuple[] = [{}];
   for (const name of names) {
     const joined = Object.keys(tuples[0] ?? {});
@@ -149,6 +209,12 @@ function joinRows(data: Dataset, names: readonly string[]): Tuple[] {
 const hasTwoColumns = (data: Dataset): boolean =>
   data.tables.some(({ indexes }) => indexes.some(({ second }) => second !== undefined));
 
+const hasSubquery = (data: Dataset): boolean =>
+  data.tables.some(({ subquery }) => subquery !== undefined);
+
+/** Whether the level's indexes say if they cover the query: in formats 3 and 4. */
+const saysCovers = (data: Dataset): boolean => hasTwoColumns(data) || hasSubquery(data);
+
 const columnsOf = ({ column, second }: DataIndex): string[] =>
   second === undefined ? [column] : [column, second];
 
@@ -169,10 +235,10 @@ function covers(data: Dataset, t: DataTable, index: DataIndex): boolean {
   return used.every((ref) => ref.table !== t.name || columnsOf(index).includes(ref.column));
 }
 
-/** The index as a level file describes it: format 3 if any index has two columns. */
+/** The index as a level file describes it. */
 function levelIndex(data: Dataset, t: DataTable, index: DataIndex): Index {
   const { name, column, second } = index;
-  if (!hasTwoColumns(data)) return { name, column };
+  if (!saysCovers(data)) return { name, column };
   return {
     name,
     column,
@@ -213,8 +279,9 @@ function measureIndex(data: Dataset, t: DataTable, index: DataIndex): IndexCardi
 type Predicates = readonly (readonly [ColumnRef, ColumnRef])[];
 
 /**
- * The rows one lookup fetches for `tuple`: on each column of the index, its
- * join predicate, or for an index on two columns its filters if it has none.
+ * The rows one lookup finds for `tuple`, in index order: on each column of the
+ * index, its join predicate, or for an index on two columns its filters if it
+ * has none.
  * Null if the index cannot look the rows up in one place (ADR 0007, rule 7).
  */
 function lookUp(
@@ -227,15 +294,34 @@ function lookUp(
   const columns = columnsOf(index);
   if (columns.every((column) => on(column) === undefined)) return null;
   if (on(index.column) === undefined && filterKind(t, index.column) !== '=') return null;
+  const key = (row: number) => [...columns.map((column) => value(data, t.name, row, column)), row];
   return (tuple) =>
-    rowNumbers(t).filter((row) =>
-      columns.every((column) => {
-        const predicate = on(column);
-        return predicate === undefined
-          ? passes(data, t.name, row, column)
-          : value(data, t.name, row, column) === valueAt(data, tuple, predicate[0]);
-      }),
-    );
+    rowNumbers(t)
+      .filter((row) =>
+        columns.every((column) => {
+          const predicate = on(column);
+          return predicate === undefined
+            ? passes(data, t.name, row, column)
+            : value(data, t.name, row, column) === valueAt(data, tuple, predicate[0]);
+        }),
+      )
+      .sort((a, b) => compare(key(a), key(b)));
+}
+
+/** `rows` up to the first that matches `tuple` and passes the table's filters, or all of them. */
+function upToMatch(
+  data: Dataset,
+  name: string,
+  rows: readonly number[],
+  tuple: Tuple,
+  predicates: Predicates,
+): readonly number[] {
+  const first = rows.findIndex(
+    (row) =>
+      passes(data, name, row) &&
+      predicates.every(([l, r]) => value(data, name, row, r.column) === valueAt(data, tuple, l)),
+  );
+  return first === -1 ? rows : rows.slice(0, first + 1);
 }
 
 /** The level's tables, as a level file describes them. */
@@ -243,6 +329,7 @@ function levelTables(data: Dataset): Table[] {
   return data.tables.map((t) => ({
     name: t.name,
     rows: t.rows.length,
+    ...(t.subquery === undefined ? {} : { subquery: t.subquery }),
     filter:
       t.filters.length === 0
         ? null
@@ -402,7 +489,7 @@ export function levelFrom(data: Dataset): Level {
   const sets = connectedSets({ tables, joins: data.joins });
   const placeholder: Plan = { first: { table: tables[0]?.name ?? '', access: 'seq' }, steps: [] };
   const base: Level = {
-    format: hasTwoColumns(data) ? 3 : data.limit === undefined ? 1 : 2,
+    format: hasSubquery(data) ? 4 : hasTwoColumns(data) ? 3 : data.limit === undefined ? 1 : 2,
     id: 'dataset',
     title: 'Dataset',
     story: ['Generated.'],
@@ -416,6 +503,7 @@ export function levelFrom(data: Dataset): Level {
       scans: data.tables.map((t) => ({
         table: t.name,
         filtered: rowNumbers(t).filter((row) => passes(data, t.name, row)).length,
+        ...(t.subquery === 'exists' ? { unique: joinRows(data, [t.name]).length } : {}),
         indexes: t.indexes.map((index) => measureIndex(data, t, index)),
       })),
       joins: sets
@@ -423,14 +511,22 @@ export function levelFrom(data: Dataset): Level {
         .map((set) => ({ tables: set, rows: joinRows(data, set).length })),
       lookups: sets.flatMap((outer) =>
         data.tables.flatMap((t) => {
-          const predicates = outer.includes(t.name)
-            ? []
-            : joinPredicates({ joins: data.joins }, outer, t.name);
+          // No plan starts from the table of a NOT EXISTS.
+          const [only = ''] = outer;
+          const absent = outer.length === 1 && table(data, only).subquery === 'notExists';
+          const predicates =
+            absent || outer.includes(t.name)
+              ? []
+              : joinPredicates({ joins: data.joins }, outer, t.name);
           return t.indexes.flatMap((index) => {
             const find = lookUp(data, t, index, predicates);
             if (find === null) return [];
-            const fetched = joinRows(data, outer).flatMap(find);
-            const visits = hasTwoColumns(data) && covers(data, t, index);
+            const fetched = joinRows(data, outer).flatMap((tuple) =>
+              t.subquery === undefined
+                ? find(tuple)
+                : upToMatch(data, t.name, find(tuple), tuple, predicates),
+            );
+            const visits = saysCovers(data) && covers(data, t, index);
             return {
               outer,
               index: index.name,
@@ -440,6 +536,22 @@ export function levelFrom(data: Dataset): Level {
           });
         }),
       ),
+      ...(hasSubquery(data)
+        ? {
+            searches: sets.flatMap((outer) =>
+              data.tables.flatMap((t) => {
+                if (t.subquery === undefined || outer.includes(t.name)) return [];
+                const predicates = joinPredicates({ joins: data.joins }, outer, t.name);
+                if (predicates.length === 0) return [];
+                const rows = rowNumbers(t).filter((row) => passes(data, t.name, row));
+                const compared = joinRows(data, outer).flatMap((tuple) =>
+                  upToMatch(data, t.name, rows, tuple, predicates),
+                );
+                return { outer, table: t.name, compared: compared.length };
+              }),
+            ),
+          }
+        : {}),
       ...(data.limit === undefined ? {} : { stops: [] }),
     },
     optimizer: {
@@ -524,7 +636,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
 
   /** What a match costs: 1 from an index that covers the query, if its page is unchanged. */
   const matchCost = (t: DataTable, index: DataIndex, row: number, visit: number): number =>
-    hasTwoColumns(data) && covers(data, t, index) && t.changed?.includes(row) !== true ? 1 : visit;
+    saysCovers(data) && covers(data, t, index) && t.changed?.includes(row) !== true ? 1 : visit;
 
   /** A scan of `scan`, in its access order, with the columns its output is in order of. */
   function scanOf(s: Scan) {
@@ -603,6 +715,21 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
   let top: Iterable<Tuple> = stream(first);
   let order = first.order;
   const tables = [plan.first.table];
+  if (table(data, first.name).subquery !== undefined) {
+    // The plan starts from a subquery: each new set of join values passes once.
+    const charge = slots.add();
+    const input = top;
+    const columns = joinColumns(data, first.name);
+    top = (function* () {
+      const rows: number[] = [];
+      for (const tuple of input) {
+        charge(1);
+        rows.push(rowOf(tuple, first.name));
+      }
+      for (const row of uniqueRows(data, first.name, rows, columns)) yield { [first.name]: row };
+    })();
+    order = [];
+  }
 
   for (const step of plan.steps) {
     const name = step.join === 'indexNestedLoop' ? step.table : step.scan.table;
@@ -620,6 +747,34 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
     const match = (tuple: Tuple, row: number) =>
       predicates.every(([l, r]) => value(data, name, row, r.column) === valueAt(data, tuple, l));
 
+    const { subquery } = table(data, name);
+    /**
+     * Joins `tuple` to the candidates that match. For a subquery's table, it
+     * stops at the first, and says only whether there was one.
+     */
+    function* joined(tuple: Tuple, candidates: Iterable<number>): Generator<Tuple> {
+      let found = false;
+      for (const row of candidates) {
+        if (!passes(data, name, row) || !match(tuple, row)) continue;
+        if (subquery === undefined) {
+          yield { ...tuple, [name]: row };
+        } else {
+          found = true;
+          break;
+        }
+      }
+      if (subquery !== undefined && found === (subquery === 'exists')) {
+        yield { ...tuple, [name]: -1 };
+      }
+    }
+    /** Charges for each of `rows` as it is read. */
+    function* read(rows: readonly number[], charge: (row: number) => void): Generator<number> {
+      for (const row of rows) {
+        charge(row);
+        yield row;
+      }
+    }
+
     let join: Generator<Tuple>;
     if (step.join === 'indexNestedLoop') {
       const charge = slots.add();
@@ -634,12 +789,12 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
       join = (function* () {
         for (const tuple of outer) {
           charge(RANDOM_ACCESS);
-          for (const row of find(tuple)) {
-            charge(matchCost(t, index, row, RANDOM_ACCESS));
-            if (passes(data, name, row) && match(tuple, row)) {
-              yield { ...tuple, [name]: row };
-            }
-          }
+          yield* joined(
+            tuple,
+            read(find(tuple), (row) => {
+              charge(matchCost(t, index, row, RANDOM_ACCESS));
+            }),
+          );
         }
       })();
     } else {
@@ -685,11 +840,10 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
           for (const tuple of leftInput) {
             charge(1);
             readTo(valueAt(data, tuple, left));
-            for (const row of [...group].sort((a, b) => a - b)) {
-              if (match(tuple, row)) {
-                yield { ...tuple, [name]: row };
-              }
-            }
+            yield* joined(
+              tuple,
+              [...group].sort((a, b) => a - b),
+            );
           }
           readTo(Infinity);
         })();
@@ -707,14 +861,12 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
             if (isHash) {
               charge(1);
             }
-            for (const row of rows) {
-              if (!isHash) {
-                charge(1);
-              }
-              if (match(tuple, row)) {
-                yield { ...tuple, [name]: row };
-              }
-            }
+            yield* joined(
+              tuple,
+              read(rows, () => {
+                if (!isHash) charge(1);
+              }),
+            );
           }
         })();
         if (isHash) {
@@ -722,13 +874,14 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
         }
       }
     }
-    for (const [l, r] of predicates) {
+    // The rows a NOT EXISTS leaves have no match, so nothing is equal in them.
+    for (const [l, r] of subquery === 'notExists' ? [] : predicates) {
       orders.merge(`${l.table}.${l.column}`, `${r.table}.${r.column}`);
     }
     const chargeOutput = slots.add();
-    const joined = join;
+    const output = join;
     top = (function* () {
-      for (const tuple of joined) {
+      for (const tuple of output) {
         chargeOutput(1);
         yield tuple;
       }

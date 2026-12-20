@@ -164,6 +164,59 @@ describe('schema/level.schema.json', () => {
     });
   });
 
+  describe('format 4, for EXISTS and NOT EXISTS', () => {
+    type Json = Record<string, unknown>;
+    type Parts = Json & {
+      tables: Json[];
+      cardinalities: Json & { scans: Json[] };
+    };
+    const exists = JSON.parse(readFileSync('tests/fixtures/exists-level.json', 'utf8')) as Parts;
+    const changed = (edit: (level: Parts) => void): unknown => {
+      const level = structuredClone(exists);
+      edit(level);
+      return level;
+    };
+
+    it('accepts the hand-written example with EXISTS', () => {
+      expect(validate(exists), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it.each<[string, (level: Parts) => void]>([
+      ['a subquery in format 3', (level) => (level['format'] = 3)],
+      ['a limit in format 4', (level) => (level['limit'] = 10)],
+      [
+        'format 4 without a subquery',
+        (level) => Reflect.deleteProperty(level.tables[1] ?? {}, 'subquery'),
+      ],
+      [
+        'an unknown kind of subquery',
+        (level) => Object.assign(level.tables[1] ?? {}, { subquery: 'in' }),
+      ],
+      [
+        'format 4 without searches',
+        (level) => Reflect.deleteProperty(level.cardinalities, 'searches'),
+      ],
+      [
+        'an index that does not say whether it covers the query',
+        (level) =>
+          Object.assign(level.tables[0] ?? {}, {
+            indexes: [{ name: 'customers_pkey', column: 'customer_id' }],
+          }),
+      ],
+      [
+        'a negative count of unique rows',
+        (level) => Object.assign(level.cardinalities.scans[1] ?? {}, { unique: -1 }),
+      ],
+    ])('rejects %s', (_, edit) => {
+      expect(validate(changed(edit))).toBe(false);
+    });
+
+    it('rejects a subquery or searches in format 1', () => {
+      expect(validate(variant(['tables', 0, 'subquery'], 'exists'))).toBe(false);
+      expect(validate(variant(['cardinalities', 'searches'], []))).toBe(false);
+    });
+  });
+
   it('accepts each kind of lock', () => {
     const locks = [
       { kind: 'joinOrder', tables: ['authors', 'books'] },

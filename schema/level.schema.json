@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Diafyx/beat-the-optimizer/blob/main/schema/level.schema.json",
   "title": "Beat the Optimizer level",
-  "description": "One level file: format 1, format 2 for a query with a LIMIT, or format 3 for indexes on two columns. The rules the schema cannot express are in docs/level-format.md.",
+  "description": "One level file: format 1, format 2 for a query with a LIMIT, format 3 for indexes on two columns, or format 4 for an EXISTS or a NOT EXISTS. The rules the schema cannot express are in docs/level-format.md.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,8 +22,8 @@
   ],
   "properties": {
     "format": {
-      "description": "3 when an index has two columns, 2 when the query has a LIMIT, else 1.",
-      "enum": [1, 2, 3]
+      "description": "4 when the query has an EXISTS or a NOT EXISTS, else 3 when an index has two columns, 2 when the query has a LIMIT, else 1.",
+      "enum": [1, 2, 3, 4]
     },
     "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "title": { "$ref": "#/$defs/text" },
@@ -74,9 +74,35 @@
   },
   "allOf": [
     {
+      "if": { "properties": { "format": { "enum": [1, 2] } } },
+      "then": { "properties": { "tables": { "$ref": "#/$defs/oneColumnIndexes" } } },
+      "else": { "properties": { "tables": { "$ref": "#/$defs/coveringIndexes" } } }
+    },
+    {
       "if": { "properties": { "format": { "const": 3 } } },
-      "then": { "properties": { "tables": { "$ref": "#/$defs/twoColumnIndexes" } } },
-      "else": { "properties": { "tables": { "$ref": "#/$defs/oneColumnIndexes" } } }
+      "then": { "properties": { "tables": { "$ref": "#/$defs/twoColumnIndexes" } } }
+    },
+    {
+      "if": { "properties": { "format": { "const": 4 } } },
+      "then": {
+        "properties": {
+          "tables": { "$ref": "#/$defs/subqueries" },
+          "cardinalities": {
+            "type": "object",
+            "required": ["searches"],
+            "properties": { "searches": true }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "tables": {
+            "type": "array",
+            "items": { "type": "object", "properties": { "subquery": false } }
+          },
+          "cardinalities": { "type": "object", "properties": { "searches": false } }
+        }
+      }
     }
   ],
   "$defs": {
@@ -120,6 +146,10 @@
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "rows": { "$ref": "#/$defs/count" },
+        "subquery": {
+          "description": "Format 4 only, for a table that a subquery reads: EXISTS or NOT EXISTS.",
+          "enum": ["exists", "notExists"]
+        },
         "filter": {
           "description": "The query's predicates on this table, as SQL, or null.",
           "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }]
@@ -175,7 +205,7 @@
       }
     },
     "index": {
-      "description": "An ascending B-tree index on one column, or in format 3 on one or two.",
+      "description": "An ascending B-tree index on one column, or in formats 3 and 4 on one or two.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "column"],
@@ -183,7 +213,7 @@
         "name": { "$ref": "#/$defs/name" },
         "column": { "$ref": "#/$defs/name" },
         "second": {
-          "description": "Format 3 only: the second column, and the query's filters on the first and the second.",
+          "description": "Formats 3 and 4 only: the second column, and the query's filters on the first and the second.",
           "type": "object",
           "additionalProperties": false,
           "required": ["column", "filters"],
@@ -198,7 +228,7 @@
           }
         },
         "covers": {
-          "description": "Format 3 only: whether the index has every column of its table that the query uses.",
+          "description": "Formats 3 and 4 only: whether the index has every column of its table that the query uses.",
           "type": "boolean"
         }
       }
@@ -217,7 +247,7 @@
       }
     },
     "twoColumnIndexes": {
-      "description": "The tables of format 3: an index has two columns, and every index says whether it covers the query.",
+      "description": "The tables of format 3: an index has two columns.",
       "type": "array",
       "contains": {
         "type": "object",
@@ -231,7 +261,20 @@
             }
           }
         }
-      },
+      }
+    },
+    "subqueries": {
+      "description": "The tables of format 4: a subquery reads at least one.",
+      "type": "array",
+      "contains": {
+        "type": "object",
+        "required": ["subquery"],
+        "properties": { "subquery": true }
+      }
+    },
+    "coveringIndexes": {
+      "description": "The tables of formats 3 and 4: every index says whether it covers the query.",
+      "type": "array",
       "items": {
         "type": "object",
         "properties": {
@@ -360,6 +403,10 @@
             "properties": {
               "table": { "$ref": "#/$defs/name" },
               "filtered": { "$ref": "#/$defs/count" },
+              "unique": {
+                "description": "For a table in an EXISTS: the different join column values among the filtered rows.",
+                "$ref": "#/$defs/count"
+              },
               "indexes": {
                 "type": "array",
                 "items": {
@@ -417,6 +464,20 @@
                 "description": "For an index that covers the query: the fetched rows on pages changed since VACUUM.",
                 "$ref": "#/$defs/count"
               }
+            }
+          }
+        },
+        "searches": {
+          "description": "Format 4 only: the rows a nested loop compares to find each outer row's first match in a subquery's table (ADR 0008).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["outer", "table", "compared"],
+            "properties": {
+              "outer": { "$ref": "#/$defs/tableSet" },
+              "table": { "$ref": "#/$defs/name" },
+              "compared": { "$ref": "#/$defs/count" }
             }
           }
         },

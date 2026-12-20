@@ -73,15 +73,16 @@ The two columns of a join predicate are equal in every row of its output, so
 order on one counts as order on the other from that join on. A join on two
 columns has two predicates, and each pair is equal. A merge join sorts and
 walks its inputs on the first predicate's columns, and checks the second on
-each pair of rows it matches. These rules match
-what PostgreSQL's planner assumes: it never relies on a hash join's output
-order.
+each pair of rows it matches. The rows that
+a `NOT EXISTS` leaves have no match, so there the columns are not equal. These
+rules match what PostgreSQL's planner assumes: it never relies on a hash join's
+output order.
 
 ## Plan space
 
 - **Join orders**: every order of the tables in which each new table is joined
   by a predicate to a table before it. Plans are left-deep, with no cross
-  products.
+  products. No plan starts from the table of a `NOT EXISTS`.
 - **Access paths**: for each scanned table, a seq scan or an index scan on any
   of its indexes. An index whose column has no predicate matches every row,
   which can still pay off for its order.
@@ -331,3 +332,59 @@ are refunded, and no page changed since the last `VACUUM`.
 If the query also returned `order_id`, neither two-column index would have every
 column needed. Each match would cost a visit to the table, and the first two
 plans would cost 8,000 and 9,460.
+
+## EXISTS and NOT EXISTS
+
+A subquery in `EXISTS` or `NOT EXISTS` asks whether a match exists, not for every
+match. [ADR 0008](adr/0008-score-exists-and-not-exists.md) decides these rules and
+explains why each matches PostgreSQL 18. They apply only to a level with such a
+subquery, and they change no constant, so every other level costs exactly what
+the rules above say. `planCost` applies them too, and the worked example below is
+one of its tests
+([`tests/fixtures/exists-level.json`](../tests/fixtures/exists-level.json)).
+
+A subquery reads one table, joined to one table outside it. Joining that table is
+a **semi-join** for `EXISTS`, which returns each outer row that has a match, once.
+It is an **anti-join** for `NOT EXISTS`, which returns each outer row that has
+none.
+
+1. **Hash join and merge join** cost `L + R`, as in any query.
+2. **Nested loop.** It leaves an outer row at its first match, so it costs
+   `compared`: for each outer row, the `R` rows in storage order up to the first
+   match, or all of them if there is none.
+3. **Index nested loop.** It costs `4 × (L + fetched)`, where `fetched` also stops
+   at each outer row's first match. An outer row without a match fetches
+   everything its lookup finds.
+4. **Starting from the subquery.** With `EXISTS`, a plan can start from the
+   subquery's table. It first makes the rows unique on the join columns, which
+   costs `R` and leaves `unique` rows in no order. Every join after that is an
+   ordinary one, with `L = unique`. With `NOT EXISTS`, no plan starts there.
+5. **Covering indexes.** An index that has every column the query uses needs no
+   visit to the table for pages unchanged since the last `VACUUM`, as in
+   [Indexes on two columns](#indexes-on-two-columns), also when every index has
+   one column.
+6. **No `LIMIT`.** A level with a subquery has no `LIMIT`.
+
+### Worked example with EXISTS
+
+```sql
+SELECT c.name
+FROM customers c
+WHERE EXISTS (
+  SELECT 1 FROM orders o
+  WHERE o.customer_id = c.customer_id AND o.status = 'refunded'
+)
+```
+
+`customers` has 100,000 rows in `customer_id` order. `orders` has 1,000,000 rows
+in no particular order, and 2,000 of them are refunded, by 1,500 customers.
+Looking up each customer's orders until the first refund fetches 982,000 rows.
+
+| Plan                                                                        |           Scans | Make unique |                                Join | Output |         Total |
+| --------------------------------------------------------------------------- | --------------: | ----------: | ----------------------------------: | -----: | ------------: |
+| Refunds through `orders_status_idx`, index nested loop into `customers`     |           8,000 |       2,000 |        4 × (1,500 + 1,500) = 12,000 |  1,500 |    **23,500** |
+| Seq scan of `customers`, hash join with the refunds                         | 100,000 + 8,000 |           0 |           100,000 + 2,000 = 102,000 |  1,500 |   **211,500** |
+| Seq scan of `customers`, index nested loop through `orders_customer_id_idx` |         100,000 |           0 | 4 × (100,000 + 982,000) = 4,328,000 |  1,500 | **4,429,500** |
+
+The first plan is the best: only 1,500 customers had a refund, and it never reads
+the others.

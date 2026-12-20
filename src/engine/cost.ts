@@ -1,6 +1,7 @@
 /**
  * The "rows touched" cost model from docs/cost-model.md, ADR 0002, for a
- * query with a LIMIT ADR 0006, and for indexes on two columns ADR 0007.
+ * query with a LIMIT ADR 0006, for indexes on two columns ADR 0007, and for
+ * EXISTS and NOT EXISTS ADR 0008.
  *
  * planCost scores one plan from the level's true cardinalities and returns the
  * cost of every operator, so the game can show the breakdown. It checks only
@@ -15,6 +16,7 @@ import type {
   Level,
   Plan,
   Scan,
+  ScanCardinality,
   ScoredTable,
   Scoring,
   Step,
@@ -51,6 +53,13 @@ export type Operator = (
       readonly skips?: true;
       /** The index has every column needed, so it visits the table only where it must (rule 5). */
       readonly indexOnly?: true;
+      readonly rows: number;
+      readonly cost: number;
+    }
+  | {
+      /** Makes the rows of an EXISTS unique, to start a plan from them (ADR 0008, rule 5). */
+      readonly kind: 'unique';
+      readonly table: string;
       readonly rows: number;
       readonly cost: number;
     }
@@ -293,7 +302,11 @@ class PlanCoster {
   shape(plan: Plan): Shape {
     const first = this.scan(plan.first);
     const tables = [plan.first.table];
-    let order = first.order;
+    if (first.table.subquery === 'notExists') {
+      throw new Error(`The plan starts from ${first.table.name}, which a NOT EXISTS reads`);
+    }
+    // Making the rows of an EXISTS unique leaves them in no order.
+    let order = first.table.subquery === undefined ? first.order : [];
     const steps: StepShape[] = [];
 
     for (const step of plan.steps) {
@@ -336,8 +349,11 @@ class PlanCoster {
         }
         steps.push({ ...common, lookup: false, step, scan, sortLeft, sortRight });
       }
-      for (const [outerColumn, column] of predicates) {
-        this.equal.merge(key(outerColumn), key(column));
+      // The rows a NOT EXISTS leaves have no match, so nothing is equal in them.
+      if (this.table(table).subquery !== 'notExists') {
+        for (const [outerColumn, column] of predicates) {
+          this.equal.merge(key(outerColumn), key(column));
+        }
       }
     }
 
@@ -371,6 +387,15 @@ class PlanCoster {
       this.push(first.operator);
     }
     let rows = first.rows;
+    if (shape.first.table.subquery === 'exists') {
+      const { name } = shape.first.table;
+      const unique = this.scanCounts(name).unique;
+      if (unique === undefined) {
+        throw new Error(`The level has no count of the unique rows of ${name}`);
+      }
+      this.push({ kind: 'unique', table: name, rows: unique, cost: rows });
+      rows = unique;
+    }
 
     shape.steps.forEach((shaped, i) => {
       const { table, joined } = shaped;
@@ -410,7 +435,7 @@ class PlanCoster {
             step.join === 'hash'
               ? outerRows + inner.rows
               : counts === null
-                ? rows * inner.rows
+                ? this.compared(shaped.scan.table, shaped.outer, rows, inner.rows)
                 : (outerRows - 1) * inner.rows + counts.step.place;
         }
       }
@@ -433,6 +458,26 @@ class PlanCoster {
       this.sort('orderBy', shape.sortFor, rows, stops ? limit : undefined);
     }
     return { operators: this.operators, total: this.total };
+  }
+
+  /**
+   * The pairs of rows a nested loop compares: every pair, unless it joins a
+   * subquery's table, which it leaves at each outer row's first match.
+   */
+  private compared(
+    table: ScoredTable,
+    outer: readonly string[],
+    rows: number,
+    inner: number,
+  ): number {
+    if (table.subquery === undefined) {
+      return rows * inner;
+    }
+    return find(
+      this.level.cardinalities.searches ?? [],
+      (entry) => entry.table === table.name && sameSet(entry.outer, outer),
+      `search count for ${table.name} after ${outer.join(', ')}`,
+    ).compared;
   }
 
   /** A merge join's inner scan and sorts; returns the join's own cost. */
@@ -559,13 +604,17 @@ class PlanCoster {
     };
   }
 
+  private scanCounts(table: string): ScanCardinality {
+    return find(
+      this.level.cardinalities.scans,
+      (entry) => entry.table === table,
+      `scan cardinality for ${table}`,
+    );
+  }
+
   /** A scan's operator and rows, from the level's counts. */
   private counted({ table, index }: ScanShape): ScanResult {
-    const cardinality = find(
-      this.level.cardinalities.scans,
-      (entry) => entry.table === table.name,
-      `scan cardinality for ${table.name}`,
-    );
+    const cardinality = this.scanCounts(table.name);
     const rows = cardinality.filtered;
     if (index === null) {
       return { operator: { kind: 'seqScan', table: table.name, rows, cost: table.rows }, rows };
