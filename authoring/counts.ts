@@ -1,14 +1,17 @@
 /**
  * Measures a level's true cardinalities (docs/level-format.md, Cardinalities)
- * on the generated data: one `SELECT count(*)` for every entry rule 4
- * requires, run by the caller. With a LIMIT, measureStops measures the stops
+ * on the generated data: one count query for every entry rule 4 requires, run
+ * by the caller, and for indexes on two columns those of ADR 0007, rule 9.
+ * With a LIMIT, measureStops measures the stops
  * the same way, after one query that finds each stop's row (ADR 0006, rule 8).
  */
 import { joinPredicates } from '../src/engine/cost.ts';
+import { canLookUp, indexColumns, isSkipScan } from '../src/engine/indexes.ts';
 import type {
   Cardinalities,
   ColumnRef,
   Index,
+  IndexCardinality,
   JoinPredicate,
   Scoring,
   Stop,
@@ -33,6 +36,8 @@ export interface Query {
 
 const column = ({ table, column: name }: ColumnRef): string => `${quote(table)}.${quote(name)}`;
 
+const ctid = (table: string): string => `${quote(table)}.ctid`;
+
 const equal = (left: ColumnRef, right: ColumnRef): string => `${column(left)} = ${column(right)}`;
 
 /** `filter` as SQL, on `target`, its column as SQL, through its expression if it has one. */
@@ -52,8 +57,28 @@ export function condition(target: string, filter: Filter): string {
 const filterSql = (table: string, filter: Filter): string =>
   condition(column({ table, column: filter.column }), filter);
 
-const countSql = (tables: readonly string[], where: readonly string[]): string =>
-  `SELECT count(*) FROM ${tables.map(quote).join(', ')}` +
+/**
+ * The extension that reads the visibility map, for `visits`. It comes with
+ * PostgreSQL, and goes in a schema that authoring doesn't drop.
+ */
+export const VISIBILITY_EXTENSION =
+  'CREATE EXTENSION IF NOT EXISTS pg_visibility WITH SCHEMA public';
+
+/**
+ * Whether a row of `table` is on a page that the visibility map doesn't mark,
+ * so that an index-only scan has to visit it (ADR 0007, rule 5). A ctid is
+ * (block, line), which reads as a point.
+ */
+const unmarked = (table: string): string =>
+  `(${ctid(table)}::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map(${literal(quote(table))}) WHERE NOT all_visible)`;
+
+/** Counts rows, or with `distinct` the different values of a column among them. */
+const countSql = (
+  tables: readonly string[],
+  where: readonly string[],
+  distinct: ColumnRef | null,
+): string =>
+  `SELECT count(${distinct === null ? '*' : `DISTINCT ${column(distinct)}`}) FROM ${tables.map(quote).join(', ')}` +
   (where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`);
 
 /** Runs count queries, each distinct one once, with the query's filters and joins as SQL. */
@@ -67,8 +92,12 @@ class Counter {
     this.count = count;
   }
 
-  run(tables: readonly string[], where: readonly string[]): number {
-    const sql = countSql(tables, where);
+  run(
+    tables: readonly string[],
+    where: readonly string[],
+    distinct: ColumnRef | null = null,
+  ): number {
+    const sql = countSql(tables, where, distinct);
     const known = this.counted.get(sql);
     if (known !== undefined) return known;
     const rows = this.count(sql);
@@ -109,8 +138,30 @@ class Counter {
   }
 }
 
+/** What a scan of `index` reads (docs/level-format.md, Cardinalities). */
+function measureScan(counter: Counter, table: string, index: Index): IndexCardinality {
+  // The rows its index condition matches: the filters on its columns.
+  const condition = indexColumns(index).flatMap((name) => counter.indexCondition(table, name));
+  const onFirst = counter.indexCondition(table, index.column);
+  return {
+    index: index.name,
+    matched: counter.run([table], condition),
+    ...(index.covers === true
+      ? { visits: counter.run([table], [...condition, unmarked(table)]) }
+      : {}),
+    ...(isSkipScan(index)
+      ? {
+          skip: {
+            entries: counter.run([table], onFirst),
+            groups: counter.run([table], onFirst, { table, column: index.column }),
+          },
+        }
+      : {}),
+  };
+}
+
 /**
- * The cardinalities of `query`. `count` runs one `SELECT count(*)` query and
+ * The cardinalities of `query`. `count` runs one count query and
  * returns its result; each distinct query runs once.
  */
 export function measure(query: Query, count: (sql: string) => number): Cardinalities {
@@ -124,40 +175,48 @@ export function measure(query: Query, count: (sql: string) => number): Cardinali
     scans: query.tables.map(({ name, indexes }) => ({
       table: name,
       filtered: run([name], filters([name])),
-      // An index scan reads the rows its index condition matches.
-      indexes: indexes.map((index) => ({
-        index: index.name,
-        matched: run([name], counter.indexCondition(name, index.column)),
-      })),
+      indexes: indexes.map((index) => measureScan(counter, name, index)),
     })),
     joins: sets
       .filter((set) => set.length > 1)
       .map((set) => ({ tables: set, rows: run(set, [...predicates(set), ...filters(set)]) })),
     // An index nested loop fetches the inner rows that match each outer row
-    // on the predicate of its index's column, before the inner table's
-    // filters and any other predicate of the join.
+    // on the predicates of its index's columns, before any other predicate of
+    // the join and the inner table's filters. Only an index on two columns
+    // also uses filters: those on a column with no join predicate.
     lookups: sets.flatMap((outer) =>
       query.tables
         .filter(({ name }) => !outer.includes(name))
-        .flatMap(({ name, indexes }) =>
-          joinPredicates(query, outer, name).flatMap(([outerColumn, innerColumn]) =>
-            indexes
-              .filter((index) => index.column === innerColumn.column)
-              .map((index) => ({
+        .flatMap(({ name, indexes }) => {
+          const joined = joinPredicates(query, outer, name);
+          const on = joined.map(([, inner]) => inner.column);
+          return indexes
+            .filter((index) => canLookUp(index, on))
+            .map((index) => {
+              const columns = indexColumns(index);
+              const where = [
+                ...predicates(outer),
+                ...joined
+                  .filter(([, inner]) => columns.includes(inner.column))
+                  .map(([left, inner]) => equal(left, inner)),
+                ...filters(outer),
+                ...columns
+                  .filter((one) => !on.includes(one))
+                  .flatMap((one) => counter.indexCondition(name, one)),
+              ];
+              return {
                 outer,
                 index: index.name,
-                fetched: run(
-                  [...outer, name],
-                  [...predicates(outer), equal(outerColumn, innerColumn), ...filters(outer)],
-                ),
-              })),
-          ),
-        ),
+                fetched: run([...outer, name], where),
+                ...(index.covers === true
+                  ? { visits: run([...outer, name], [...where, unmarked(name)]) }
+                  : {}),
+              };
+            });
+        }),
     ),
   };
 }
-
-const ctid = (table: string): string => `${quote(table)}.ctid`;
 
 /** A value the stop query returned, as an SQL literal. */
 function value(row: Readonly<Record<string, unknown>>, key: string): string {

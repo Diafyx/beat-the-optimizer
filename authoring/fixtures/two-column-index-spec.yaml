@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+# A small spec with indexes on two columns, for the tests: integer columns
+# only, so a test can measure its counts on the generated rows and compare them
+# with what PostgreSQL measured (authoring/two-column-index-check.test.ts). Real
+# level specs are in levels/specs/.
+seed: 23
+tables:
+  - name: customers
+    rows: 40
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: tier
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 4 }
+            - { value: 2, weight: 1 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+      - { name: customers_tier_customer_id_idx, column: tier, second: customer_id, unique: true }
+  - name: orders
+    rows: 2000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: status
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 90 }
+            - { value: 2, weight: 8 }
+            - { value: 3, weight: 2 }
+      - name: day
+        type: integer
+        values: { kind: uniform, min: 1, max: 30 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 100 }
+    indexes:
+      - { name: orders_status_idx, column: status }
+      - { name: orders_customer_id_status_idx, column: customer_id, second: status }
+      - { name: orders_status_customer_id_idx, column: status, second: customer_id }
+      - { name: orders_day_status_idx, column: day, second: status }
+afterAnalyze:
+  # Changes no value, but the pages that held and now hold the row are no longer
+  # marked in the visibility map, so an index-only scan visits their rows.
+  - UPDATE orders SET amount = amount WHERE order_id = 1000
+level:
+  id: refunds-by-tier
+  title: Refunds by tier
+  story:
+    - A hand-written example of a level with indexes on two columns. It is not one of the game's levels.
+    - List the customers of tier 2 behind each refunded order, status 3.
+  select:
+    - { table: customers, column: customer_id }
+    - { table: orders, column: status }
+  filters:
+    - { table: customers, column: tier, op: '=', value: 2 }
+    - { table: orders, column: status, op: '=', value: 3 }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  orderBy: { table: customers, column: customer_id }
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.

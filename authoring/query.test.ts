@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { at } from './generate.ts';
-import { levelSql, query, scoring, tableFilter } from './query.ts';
+import { levelIndexes, levelSql, query, scoring, tableFilter } from './query.ts';
 import { parseSpec, type Spec } from './spec.ts';
 
 const example = parseSpec(
@@ -48,6 +48,141 @@ const three: Spec = {
     ],
   },
 };
+
+describe('levelIndexes', () => {
+  const twoColumns = parseSpec(
+    readFileSync(new URL('fixtures/two-column-index-spec.yaml', import.meta.url), 'utf8'),
+  );
+  const orders = at(twoColumns.tables, 1);
+
+  it('has only names and columns when every index has one column', () => {
+    expect(levelIndexes(example, customers)).toEqual([
+      { name: 'customers_pkey', column: 'customer_id' },
+    ]);
+  });
+
+  it('says how the query filters both columns, and which indexes cover it', () => {
+    expect(twoColumns.tables.flatMap((table) => levelIndexes(twoColumns, table))).toEqual([
+      { name: 'customers_pkey', column: 'customer_id', covers: false },
+      {
+        name: 'customers_tier_customer_id_idx',
+        column: 'tier',
+        second: { column: 'customer_id', filters: ['=', null] },
+        covers: true,
+      },
+      { name: 'orders_status_idx', column: 'status', covers: false },
+      {
+        name: 'orders_customer_id_status_idx',
+        column: 'customer_id',
+        second: { column: 'status', filters: [null, '='] },
+        covers: true,
+      },
+      {
+        name: 'orders_status_customer_id_idx',
+        column: 'status',
+        second: { column: 'customer_id', filters: ['=', null] },
+        covers: true,
+      },
+      {
+        name: 'orders_day_status_idx',
+        column: 'day',
+        second: { column: 'status', filters: [null, '='] },
+        covers: false,
+      },
+    ]);
+    expect(query(twoColumns).tables[1]?.indexes).toEqual(levelIndexes(twoColumns, orders));
+  });
+
+  type Filters = Spec['level']['filters'];
+  const day = { table: 'orders', column: 'day' } as const;
+  it.each<[string, Filters, string | null]>([
+    ['no filter', [], null],
+    ['a range', [{ ...day, op: '>=', value: 3 }], 'range'],
+    [
+      'a list and a range',
+      [
+        { ...day, op: '<', value: 9 },
+        { ...day, op: 'in', values: [1, 2] },
+      ],
+      'in',
+    ],
+    [
+      'one value, a list and a range',
+      [
+        { ...day, op: '<', value: 9 },
+        { ...day, op: 'in', values: [1, 2] },
+        { ...day, op: '=', value: 2 },
+      ],
+      '=',
+    ],
+    [
+      'a filter on an expression',
+      [{ ...day, op: '=', value: 4, expression: { kind: 'times', by: 2 } }],
+      null,
+    ],
+    [
+      'a filter on the same column of another table',
+      [{ ...day, table: 'x', op: '=', value: 1 }],
+      null,
+    ],
+  ])('reads %s', (_, filters, kind) => {
+    const spec = { ...twoColumns, level: { ...twoColumns.level, filters } };
+    expect(levelIndexes(spec, orders)[3]?.second?.filters).toEqual([kind, null]);
+  });
+
+  it.each<[string, Partial<Spec['level']>]>([
+    ['SELECT', { select: [{ table: 'orders', column: 'amount' }] }],
+    ['a filter', { filters: [{ table: 'orders', column: 'amount', op: '<', value: 3 }] }],
+    [
+      'a filter on an expression',
+      {
+        filters: [
+          {
+            table: 'orders',
+            column: 'amount',
+            op: '<',
+            value: 3,
+            expression: { kind: 'times', by: 2 },
+          },
+        ],
+      },
+    ],
+    ['ORDER BY', { orderBy: { table: 'orders', column: 'amount' } }],
+    [
+      'a join',
+      {
+        joins: [
+          {
+            left: { table: 'customers', column: 'tier' },
+            right: { table: 'orders', column: 'amount' },
+          },
+        ],
+      },
+    ],
+  ])('covers nothing when %s uses a column no index has', (_, changed) => {
+    const spec = { ...twoColumns, level: { ...twoColumns.level, ...changed } };
+    expect(levelIndexes(spec, orders).map(({ covers }) => covers)).toEqual(
+      orders.indexes.map(() => false),
+    );
+  });
+
+  it('covers a query with one column on an index of one column, and with no ORDER BY', () => {
+    const spec: Spec = {
+      ...twoColumns,
+      level: {
+        ...twoColumns.level,
+        select: [{ table: 'orders', column: 'status' }],
+        joins: [],
+        orderBy: null,
+      },
+    };
+    expect(levelIndexes(spec, orders)[0]).toEqual({
+      name: 'orders_status_idx',
+      column: 'status',
+      covers: true,
+    });
+  });
+});
 
 describe('levelSql', () => {
   it('builds the example query, one clause per line', () => {

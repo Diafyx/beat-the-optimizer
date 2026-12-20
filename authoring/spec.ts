@@ -42,7 +42,10 @@ export interface ColumnSpec {
 
 export interface IndexSpec {
   readonly name: string;
+  /** Its only column, or its first. */
   readonly column: string;
+  /** The second column, for an index on two (ADR 0007). */
+  readonly second?: string;
   readonly unique?: boolean;
 }
 
@@ -99,6 +102,10 @@ export interface Dataset {
 export interface Spec extends Dataset {
   readonly level: LevelSpec;
 }
+
+/** Whether some index has two columns, so that ADR 0007's rules score the level. */
+export const hasTwoColumnIndex = ({ tables }: Pick<Dataset, 'tables'>): boolean =>
+  tables.some(({ indexes }) => indexes.some(({ second }) => second !== undefined));
 
 const schema = (name: string): object =>
   JSON.parse(readFileSync(new URL(`../schema/${name}`, import.meta.url), 'utf8')) as object;
@@ -204,6 +211,9 @@ function levelProblems({ tables, level }: Spec): string[] {
   if (level.limit !== undefined && [...pairs.values()].some((ons) => ons.size === 2)) {
     found.push('A level with a LIMIT joins each pair of tables on one column');
   }
+  if (level.limit !== undefined && hasTwoColumnIndex({ tables })) {
+    found.push('A level with a LIMIT has no index on two columns');
+  }
   return found;
 }
 
@@ -223,8 +233,13 @@ function problems(spec: Spec): string[] {
     if (table.order !== 'shuffled' && !columns.includes(table.order)) {
       found.push(`${table.name} is inserted in order of ${table.order}, which is not a column`);
     }
-    for (const index of table.indexes.filter(({ column }) => !columns.includes(column))) {
-      found.push(`The index ${index.name} is on ${index.column}, which is not a column`);
+    for (const { name, column, second } of table.indexes) {
+      for (const on of second === undefined ? [column] : [column, second]) {
+        if (!columns.includes(on)) {
+          found.push(`The index ${name} is on ${on}, which is not a column`);
+        }
+      }
+      if (second === column) found.push(`The index ${name} is on ${column} twice`);
     }
     table.columns.forEach(({ name, values }, c) => {
       const where = `${table.name}.${name}`;

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Cardinalities, Level, Scoring } from '../src/engine/level.ts';
+import type { Cardinalities, Index, Level, Scoring } from '../src/engine/level.ts';
 import { validateLevel } from '../src/engine/validate.ts';
-import { measure, measureStops, type Query } from './counts.ts';
+import { measure, measureStops, type Query, type QueryTable } from './counts.ts';
 
 const example = JSON.parse(
   readFileSync(new URL('../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
@@ -282,6 +282,146 @@ describe('measure', () => {
     expect(() => measure(one, () => rows)).toThrow(
       `SELECT count(*) FROM "orders" WHERE "orders"."amount" >= 50 AND "orders"."status" IN ('paid', 'o''k') returned ${String(rows)}, which is not a row count`,
     );
+  });
+});
+
+describe('measure with indexes on two columns (ADR 0007, rule 9)', () => {
+  const day = { column: 'day', op: '>=', value: 20 } as const;
+  const status = { column: 'status', op: '=', value: 3 } as const;
+  const index = (
+    name: string,
+    column: string,
+    second: NonNullable<Index['second']>,
+    covers = false,
+  ): Index => ({ name, column, second, covers });
+  const orders = (filters: QueryTable['filters'], ...indexes: Index[]): QueryTable => ({
+    name: 'orders',
+    filters,
+    indexes,
+  });
+  const unmarked = (table: string) =>
+    `("${table}".ctid::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map('"${table}"') WHERE NOT all_visible)`;
+
+  it('counts a skip scan: its matches, its entries and their different first values', () => {
+    const { sql, cardinalities } = record({
+      tables: [
+        orders(
+          [day, status],
+          index('day_status', 'day', { column: 'status', filters: ['range', '='] }),
+        ),
+      ],
+      joins: [],
+    });
+    expect(sql).toEqual([
+      'SELECT count(*) FROM "orders" WHERE "orders"."day" >= 20 AND "orders"."status" = 3',
+      'SELECT count(*) FROM "orders" WHERE "orders"."day" >= 20',
+      'SELECT count(DISTINCT "orders"."day") FROM "orders" WHERE "orders"."day" >= 20',
+    ]);
+    expect(cardinalities.scans[0]?.indexes).toEqual([
+      { index: 'day_status', matched: 1, skip: { entries: 2, groups: 3 } },
+    ]);
+  });
+
+  it('counts only the matches when the first column leads straight to them', () => {
+    const { sql, cardinalities } = record({
+      tables: [
+        orders(
+          [status, day],
+          index('status_day', 'status', { column: 'day', filters: ['=', 'range'] }),
+        ),
+      ],
+      joins: [],
+    });
+    expect(sql).toHaveLength(1);
+    expect(cardinalities.scans[0]?.indexes).toEqual([{ index: 'status_day', matched: 1 }]);
+  });
+
+  it('counts the visits of an index that covers the query, on one column or two', () => {
+    const { sql, cardinalities } = record({
+      tables: [
+        orders(
+          [status],
+          index('status_day', 'status', { column: 'day', filters: ['=', null] }, true),
+          { name: 'status', column: 'status', covers: true },
+        ),
+      ],
+      joins: [],
+    });
+    expect(sql).toEqual([
+      'SELECT count(*) FROM "orders" WHERE "orders"."status" = 3',
+      `SELECT count(*) FROM "orders" WHERE "orders"."status" = 3 AND ${unmarked('orders')}`,
+    ]);
+    expect(cardinalities.scans[0]?.indexes).toEqual([
+      { index: 'status_day', matched: 1, visits: 2 },
+      { index: 'status', matched: 1, visits: 2 },
+    ]);
+  });
+
+  /** customers joined to orders on `columns`, with the indexes on orders. */
+  const joined = (
+    columns: readonly string[],
+    filters: QueryTable['filters'],
+    ...indexes: Index[]
+  ): Query => ({
+    tables: [
+      { name: 'customers', filters: [{ column: 'tier', op: '=', value: 2 }], indexes: [] },
+      orders(filters, ...indexes),
+    ],
+    joins: columns.map((column) => ({
+      left: { table: 'customers', column },
+      right: { table: 'orders', column },
+    })),
+  });
+  const JOIN = '"customers"."customer_id" = "orders"."customer_id"';
+  const TIER = '"customers"."tier" = 2';
+  const lookups = (query: Query) => {
+    const { sql, cardinalities } = record(query);
+    return cardinalities.lookups.map(({ index: name, fetched, visits }) => ({
+      name,
+      fetched: sql[fetched - 1],
+      ...(visits === undefined ? {} : { visits: sql[visits - 1] }),
+    }));
+  };
+
+  it('looks up the join column, with the filters on the other column', () => {
+    const query = joined(
+      ['customer_id'],
+      [status, day],
+      index('customer_status', 'customer_id', { column: 'status', filters: [null, '='] }, true),
+      index('status_customer', 'status', { column: 'customer_id', filters: ['=', null] }),
+      { name: 'customer', column: 'customer_id', covers: false },
+    );
+    const from = 'SELECT count(*) FROM "customers", "orders" WHERE';
+    const both = `${from} ${JOIN} AND ${TIER} AND "orders"."status" = 3`;
+    expect(lookups(query)).toEqual([
+      { name: 'customer_status', fetched: both, visits: `${both} AND ${unmarked('orders')}` },
+      { name: 'status_customer', fetched: both },
+      { name: 'customer', fetched: `${from} ${JOIN} AND ${TIER}` },
+    ]);
+  });
+
+  it('looks up two join columns together, without the filters on either', () => {
+    const query = joined(
+      ['customer_id', 'shop_id'],
+      [{ column: 'shop_id', op: '<', value: 9 }],
+      index('customer_shop', 'customer_id', { column: 'shop_id', filters: [null, 'range'] }),
+    );
+    expect(lookups(query)).toEqual([
+      {
+        name: 'customer_shop',
+        fetched: `SELECT count(*) FROM "customers", "orders" WHERE ${JOIN} AND "customers"."shop_id" = "orders"."shop_id" AND ${TIER}`,
+      },
+    ]);
+  });
+
+  it('has no lookup when each one would have to search in many places', () => {
+    const query = joined(
+      ['customer_id'],
+      [day],
+      index('day_customer', 'day', { column: 'customer_id', filters: ['range', null] }),
+      index('day_status', 'day', { column: 'status', filters: ['range', null] }),
+    );
+    expect(lookups(query)).toEqual([]);
   });
 });
 

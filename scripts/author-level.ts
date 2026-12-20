@@ -19,13 +19,13 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { format, resolveConfig } from 'prettier';
-import { measure, measureStops } from '../authoring/counts.ts';
+import { VISIBILITY_EXTENSION, measure, measureStops } from '../authoring/counts.ts';
 import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
 import { levelSql, query, scoring } from '../authoring/query.ts';
 import { applySettingsSql, checkSettings, showSettingsSql } from '../authoring/settings.ts';
-import { parseSpec } from '../authoring/spec.ts';
-import { afterAnalyzeSql, loadSql, quote } from '../authoring/sql.ts';
+import { hasTwoColumnIndex, parseSpec } from '../authoring/spec.ts';
+import { afterAnalyzeSql, analyzeSql, loadSql } from '../authoring/sql.ts';
 import { statsSql } from '../authoring/stats.ts';
 import { authoringTargets, retry } from './lib/authoring.ts';
 
@@ -75,7 +75,8 @@ try {
     await pipeline(Readable.from(loadSql(spec, tables)), createWriteStream(join(dir, 'load.sql')));
     writeFileSync(join(dir, 'after-analyze.sql'), afterAnalyzeSql(spec));
     psql(['-f', join(dir, 'load.sql')]);
-    run(`ANALYZE ${spec.tables.map(({ name }) => quote(name)).join(', ')}`);
+    if (hasTwoColumnIndex(spec)) run(VISIBILITY_EXTENSION);
+    run(analyzeSql(spec));
     psql(['-f', join(dir, 'after-analyze.sql')]);
 
     const columns = statsColumns(spec);
@@ -102,9 +103,10 @@ try {
     console.log(
       `author-level: wrote ${target.level} (best ${String(level.costs.best)}, PostgreSQL ${String(level.costs.optimizer)}).`,
     );
-    if (spec.level.limit !== undefined) {
-      // What PostgreSQL's plan really read before the limit stopped it, to
-      // compare with the level's stops.
+    if (level.format !== 1) {
+      // What PostgreSQL's plan really read, to compare with the level's
+      // counts: the rows before the limit stopped it, or an index's searches
+      // and an index-only scan's visits to the table.
       console.log(run(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ${levelSql(spec)}`));
     }
   }
