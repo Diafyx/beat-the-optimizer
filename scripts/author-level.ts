@@ -19,7 +19,13 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { format, resolveConfig } from 'prettier';
-import { VISIBILITY_EXTENSION, measure, measureStops } from '../authoring/counts.ts';
+import {
+  VISIBILITY_EXTENSION,
+  checkMarked,
+  measure,
+  measureStops,
+  unmarkedPagesSql,
+} from '../authoring/counts.ts';
 import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
 import { levelSql, query, scoring } from '../authoring/query.ts';
@@ -75,8 +81,15 @@ try {
     await pipeline(Readable.from(loadSql(spec, tables)), createWriteStream(join(dir, 'load.sql')));
     writeFileSync(join(dir, 'after-analyze.sql'), afterAnalyzeSql(spec));
     psql(['-f', join(dir, 'load.sql')]);
-    if (hasTwoColumnIndex(spec)) run(VISIBILITY_EXTENSION);
+    const vacuums = hasTwoColumnIndex(spec);
+    if (vacuums) {
+      run(VISIBILITY_EXTENSION);
+      // VACUUM doesn't mark a page that a checkpoint is writing, so this waits
+      // for a running one and writes the new tables before VACUUM starts.
+      run('CHECKPOINT');
+    }
     run(analyzeSql(spec));
+    if (vacuums) checkMarked(json(unmarkedPagesSql(spec)));
     psql(['-f', join(dir, 'after-analyze.sql')]);
 
     const columns = statsColumns(spec);
