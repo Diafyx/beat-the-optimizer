@@ -1,0 +1,145 @@
+{
+  "format": 3,
+  "id": "already-sorted",
+  "title": "Already sorted",
+  "story": [
+    "Support wants every phone ticket from a customer on the enterprise plan, oldest first. Only enterprise customers can phone, and they always do.",
+    "An index on two columns is sorted by its first column, and by its second column within each value of the first. Two of them start with plan."
+  ],
+  "sql": "SELECT tickets.ticket_id, tickets.opened_on, tickets.minutes\nFROM tickets\nWHERE tickets.plan = 'enterprise'\n  AND tickets.channel = 'phone'\nORDER BY tickets.opened_on",
+  "tables": [
+    {
+      "name": "tickets",
+      "rows": 1000000,
+      "filter": "plan = 'enterprise' AND channel = 'phone'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "ticket_id", "type": "integer", "stats": null },
+        {
+          "name": "plan",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "free", "frequency": 0.62 },
+              { "value": "basic", "frequency": 0.3 },
+              { "value": "enterprise", "frequency": 0.08 }
+            ],
+            "histogram": [],
+            "correlation": 0.48070326
+          }
+        },
+        {
+          "name": "channel",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              { "value": "chat", "frequency": 0.62 },
+              { "value": "email", "frequency": 0.3 },
+              { "value": "phone", "frequency": 0.08 }
+            ],
+            "histogram": [],
+            "correlation": 0.480718
+          }
+        },
+        { "name": "opened_on", "type": "date", "stats": null },
+        { "name": "minutes", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "tickets_pkey", "column": "ticket_id", "covers": false },
+        {
+          "name": "tickets_plan_channel_idx",
+          "column": "plan",
+          "second": { "column": "channel", "filters": ["=", "="] },
+          "covers": false
+        },
+        {
+          "name": "tickets_plan_opened_on_idx",
+          "column": "plan",
+          "second": { "column": "opened_on", "filters": ["=", null] },
+          "covers": false
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": { "table": "tickets", "column": "opened_on" },
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "tickets",
+        "filtered": 80000,
+        "indexes": [
+          { "index": "tickets_pkey", "matched": 1000000 },
+          { "index": "tickets_plan_channel_idx", "matched": 80000 },
+          { "index": "tickets_plan_opened_on_idx", "matched": 80000 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": []
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "tickets", "access": "index", "index": "tickets_plan_channel_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Sort",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 6400,
+      "estimatedCost": 7321.32,
+      "children": [
+        {
+          "nodeType": "Bitmap Heap Scan",
+          "relation": "tickets",
+          "index": null,
+          "estimatedRows": 6400,
+          "estimatedCost": 6900.72,
+          "children": [
+            {
+              "nodeType": "Bitmap Index Scan",
+              "relation": null,
+              "index": "tickets_plan_channel_idx",
+              "estimatedRows": 6400,
+              "estimatedCost": 88.42,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 320000,
+    "optimizer": 1680000,
+    "bestPlan": {
+      "first": { "table": "tickets", "access": "index", "index": "tickets_plan_opened_on_idx" },
+      "steps": []
+    }
+  },
+  "explanation": [
+    "PostgreSQL multiplied the two filters as if they were independent: 8% of the tickets are on the enterprise plan and 8% came by phone, so it expected 6,400 of the 1,000,000. Finding so few through tickets_plan_channel_idx and sorting them looked cheap. But every enterprise ticket is a phone ticket, so there were 80,000: 4 × 80,000 = 320,000 to read them and 80,000 × 17 = 1,360,000 to sort them, 1,680,000 in all.",
+    "tickets_plan_opened_on_idx finds the same 80,000 tickets, because the filter on channel removes none of them. Within one plan, that index is already sorted by date, so reading it costs 4 × 80,000 = 320,000 and nothing needs a sort.",
+    "An index on two columns can do two jobs: its first column finds the rows, and its second returns them in order. That works only when the query fixes the first column to one value."
+  ]
+}

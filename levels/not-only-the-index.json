@@ -1,0 +1,90 @@
+{
+  "format": 3,
+  "id": "not-only-the-index",
+  "title": "Not only the index",
+  "story": [
+    "Finance wants the date and the amount of every payment since New Year. The payments are spread evenly over the last thirteen months. One index holds both.",
+    "VACUUM and ANALYZE ran yesterday evening. Last night a job exported one payment in twenty to the bookkeeper, and marked each of them as exported. The payments are stored in no particular order."
+  ],
+  "sql": "SELECT payments.paid_on, payments.amount\nFROM payments\nWHERE payments.paid_on >= '2026-01-01'",
+  "tables": [
+    {
+      "name": "payments",
+      "rows": 1000000,
+      "filter": "paid_on >= '2026-01-01'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "payment_id", "type": "integer", "stats": null },
+        { "name": "paid_on", "type": "date", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null },
+        { "name": "exported", "type": "text", "stats": null },
+        { "name": "receipt", "type": "text", "stats": null },
+        { "name": "description", "type": "text", "stats": null }
+      ],
+      "indexes": [
+        { "name": "payments_pkey", "column": "payment_id", "covers": false },
+        {
+          "name": "payments_paid_on_amount_idx",
+          "column": "paid_on",
+          "second": { "column": "amount", "filters": ["range", null] },
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "payments",
+        "filtered": 893879,
+        "indexes": [
+          { "index": "payments_pkey", "matched": 1000000 },
+          { "index": "payments_paid_on_amount_idx", "matched": 893879, "visits": 779303 }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": []
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "payments", "access": "index", "index": "payments_paid_on_amount_idx" },
+      "steps": []
+    },
+    "explain": {
+      "nodeType": "Index Only Scan",
+      "relation": "payments",
+      "index": "payments_paid_on_amount_idx",
+      "estimatedRows": 937373,
+      "estimatedCost": 26548.45,
+      "children": []
+    }
+  },
+  "costs": {
+    "best": 1000000,
+    "optimizer": 3231788,
+    "bestPlan": { "first": { "table": "payments", "access": "seq" }, "steps": [] }
+  },
+  "explanation": [
+    "payments_paid_on_amount_idx has both columns the query needs, so PostgreSQL chose an index-only scan. An index doesn't know whether a row is visible to the query. For that, PostgreSQL keeps a map of the pages where every row is visible to everyone, and VACUUM had just marked them all.",
+    "Then the job updated 50,000 payments. That is only one in twenty, but they are spread over the whole table, and a change to one row clears the mark of its page. Of the 893,879 payments since New Year, 779,303 were on a page without a mark, and the scan had to visit the table for each: 114,576 + 4 × 779,303 = 3,231,788. Reading every payment once costs 1,000,000.",
+    "PostgreSQL still believed the marks it counted at the last VACUUM. Run VACUUM payments after the job, and the same index-only scan costs 893,879, less than reading the table. An index-only scan is only as good as the last VACUUM."
+  ]
+}

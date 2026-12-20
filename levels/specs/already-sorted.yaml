@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1044
+tables:
+  - name: tickets
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: ticket_id
+        type: integer
+        values: { kind: sequence }
+      - name: plan
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: free, weight: 62 }
+            - { value: basic, weight: 30 }
+            - { value: enterprise, weight: 8 }
+      # Only enterprise customers can phone, and they always do.
+      - name: channel
+        type: text
+        values:
+          kind: derived
+          column: plan
+          map:
+            - { from: free, to: chat }
+            - { from: basic, to: email }
+            - { from: enterprise, to: phone }
+      - name: opened_on
+        type: date
+        values: { kind: dateRange, from: '2024-01-01', to: '2026-12-31' }
+      - name: minutes
+        type: integer
+        values: { kind: uniform, min: 1, max: 90 }
+    indexes:
+      - { name: tickets_pkey, column: ticket_id, unique: true }
+      - { name: tickets_plan_channel_idx, column: plan, second: channel }
+      - { name: tickets_plan_opened_on_idx, column: plan, second: opened_on }
+afterAnalyze: []
+level:
+  id: already-sorted
+  title: Already sorted
+  story:
+    - 'Support wants every phone ticket from a customer on the enterprise plan, oldest first. Only enterprise customers can phone, and they always do.'
+    - 'An index on two columns is sorted by its first column, and by its second column within each value of the first. Two of them start with plan.'
+  select:
+    - { table: tickets, column: ticket_id }
+    - { table: tickets, column: opened_on }
+    - { table: tickets, column: minutes }
+  filters:
+    - { table: tickets, column: plan, op: '=', value: enterprise }
+    - { table: tickets, column: channel, op: '=', value: phone }
+  joins: []
+  orderBy: { table: tickets, column: opened_on }
+  locks: []
+  stats:
+    - { table: tickets, column: plan }
+    - { table: tickets, column: channel }
+  explanation:
+    - 'PostgreSQL multiplied the two filters as if they were independent: 8% of the tickets are on the enterprise plan and 8% came by phone, so it expected 6,400 of the 1,000,000. Finding so few through tickets_plan_channel_idx and sorting them looked cheap. But every enterprise ticket is a phone ticket, so there were 80,000: 4 × 80,000 = 320,000 to read them and 80,000 × 17 = 1,360,000 to sort them, 1,680,000 in all.'
+    - 'tickets_plan_opened_on_idx finds the same 80,000 tickets, because the filter on channel removes none of them. Within one plan, that index is already sorted by date, so reading it costs 4 × 80,000 = 320,000 and nothing needs a sort.'
+    - 'An index on two columns can do two jobs: its first column finds the rows, and its second returns them in order. That works only when the query fixes the first column to one value.'

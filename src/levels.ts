@@ -58,6 +58,11 @@ export const LEVEL_IDS = [
   'country-and-city',
   // Added for puzzle #42 (#178).
   'in-the-archive',
+  // Added for puzzles #43 to #46 (#151): indexes on two columns.
+  'already-sorted',
+  'wrong-way-round',
+  'too-many-to-skip',
+  'not-only-the-index',
 ] as const;
 
 export type LevelLoader = () => Promise<Level>;
