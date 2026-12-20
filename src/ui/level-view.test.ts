@@ -11,6 +11,11 @@ const example = JSON.parse(readFileSync('tests/fixtures/example-level.json', 'ut
 /** The authored example with a LIMIT: five small orders, in customer order. */
 const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', 'utf8')) as Level;
 
+/** The authored example with indexes on two columns. */
+const twoColumns = JSON.parse(
+  readFileSync('authoring/fixtures/two-column-index-level.json', 'utf8'),
+) as Level;
+
 const text = (element: HTMLElement): string => element.textContent.replace(/\s+/g, ' ');
 
 function must<T>(value: T | null | undefined): T {
@@ -37,6 +42,12 @@ describe('renderLevel', () => {
     expect(shown).toContain("Filter: country = 'NZ'");
     expect(shown).toContain('author_id integer');
     expect(shown).toContain('authors_pkey on author_id');
+  });
+
+  it('shows both columns of an index on two, in order', () => {
+    const shown = text(renderLevel(twoColumns));
+    expect(shown).toContain('orders_status_idx on status');
+    expect(shown).toContain('orders_day_status_idx on day, then status');
   });
 
   it('shows the statistics of the columns that have them', () => {
@@ -183,6 +194,7 @@ describe('renderLevel', () => {
     const levels = [
       ...(await Promise.all(LEVEL_IDS.map(async (id) => must(await loadLevel(id))))),
       limited,
+      twoColumns,
     ];
     for (const level of levels) {
       const hidden = ['cardinalities', 'optimizer', 'costs', 'explanation'];

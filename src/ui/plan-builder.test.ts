@@ -223,6 +223,73 @@ describe('renderPlanBuilder', () => {
   });
 });
 
+describe('renderPlanBuilder with two-column indexes (ADR 0007)', () => {
+  const level = JSON.parse(
+    readFileSync('authoring/fixtures/two-column-index-level.json', 'utf8'),
+  ) as Level;
+  const answers = (builder: HTMLElement): string[] => buttons(builder, '.answer').map(text);
+
+  it('names how the query reads each index, once for each index', () => {
+    const builder = renderPlanBuilder(level);
+    tap(builder, 'orders');
+    expect(answers(builder)).toEqual([
+      'Read every row Seq scan',
+      'Jump to rows by status Index scan on orders_status_idx',
+      'Stay in the index: skip through each customer_id to find status Index-only skip scan on orders_customer_id_status_idx',
+      'Stay in the index: jump by status, then customer_id Index-only scan on orders_status_customer_id_idx',
+      'Skip through each day to find status Skip scan on orders_day_status_idx',
+    ]);
+  });
+
+  it('says which columns an index nested loop looks up, and whether it stays in the index', () => {
+    const builder = renderPlanBuilder(level);
+    tap(builder, 'orders');
+    tap(builder, 'Read every row');
+    expect(answers(builder).slice(-2)).toEqual([
+      'Look each one up by customer_id Index nested loop through customers_pkey',
+      'Look each one up by tier, then customer_id, staying in the index Index nested loop, index-only, through customers_tier_customer_id_idx',
+    ]);
+  });
+
+  it.each([
+    [
+      'Skip through each day to find status',
+      'Skip through each day of orders to find status Skip scan on orders_day_status_idx',
+    ],
+    [
+      'Stay in the index: skip through each customer_id to find status',
+      'Stay in the index of orders: skip through each customer_id to find status Index-only skip scan on orders_customer_id_status_idx',
+    ],
+    [
+      'Stay in the index: jump by status, then customer_id',
+      'Stay in the index of orders: jump by status, then customer_id Index-only scan on orders_status_customer_id_idx',
+    ],
+  ])('lists on the review: %s', (answer, reviewed) => {
+    const builder = renderPlanBuilder(level);
+    tap(builder, 'orders');
+    tap(builder, answer);
+    tap(builder, 'Look each one up by tier, then customer_id, staying in the index');
+    expect(summary(builder)).toEqual([
+      reviewed,
+      'Join customers: look each one up by tier, then customer_id, staying in the index Index nested loop, index-only, through customers_tier_customer_id_idx',
+    ]);
+  });
+
+  it('shows both columns of an index that the query needs more than', () => {
+    const builder = renderPlanBuilder({
+      ...level,
+      tables: level.tables.map((table) => ({
+        ...table,
+        indexes: table.indexes.map((index) => ({ ...index, covers: false })),
+      })),
+    });
+    tap(builder, 'orders');
+    expect(answers(builder)[3]).toBe(
+      'Jump to rows by status, then customer_id Index scan on orders_status_customer_id_idx',
+    );
+  });
+});
+
 describe('renderPlanBuilder with a LIMIT (ADR 0006)', () => {
   const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', 'utf8')) as Level;
   const review = (...answers: string[]): string => {

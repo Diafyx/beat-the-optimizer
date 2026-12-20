@@ -9,6 +9,7 @@
 import { planCost, type Level, type Operator, type Plan } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount, formatRatio } from './format.ts';
+import { scanName } from './index-words.ts';
 import { describeMiss, worstMiss } from './reveal.ts';
 
 /** Runs per puzzle. */
@@ -54,14 +55,18 @@ function operatorName(operator: Operator): Child[] {
       return ['Seq scan of ', code(operator.table)];
     case 'indexScan':
       return [
-        'Index scan of ',
+        `${scanName(operator.skips === true, operator.indexOnly === true)} of `,
         code(operator.table),
         ' through ',
         code(operator.index),
         ...(operator.inOrder ? [', in stored order'] : []),
       ];
     case 'join':
-      return [`${METHODS[operator.method]} with `, code(String(operator.tables.at(-1)))];
+      return [
+        `${METHODS[operator.method]} with `,
+        code(String(operator.tables.at(-1))),
+        ...(operator.indexOnly === true ? [', index-only'] : []),
+      ];
     case 'joinOutput':
       return [`Join output, ${formatCount(operator.rows)} rows`];
     case 'sort':

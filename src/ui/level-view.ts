@@ -6,6 +6,7 @@
 import type { Column, ColumnStats, JoinMethod, Level, Lock, Table } from '../engine/index.ts';
 import { el } from './dom.ts';
 import { formatCorrelation, formatCount, formatShare, formatValue } from './format.ts';
+import { columnsInOrder } from './index-words.ts';
 
 const METHODS: Readonly<Record<JoinMethod, string>> = {
   hash: 'a hash join',
@@ -123,7 +124,7 @@ function table(t: Table): HTMLElement {
     el('p', { class: 'label' }, 'Indexes'),
     t.indexes.length === 0
       ? el('p', {}, 'None.')
-      : list(t.indexes.map(({ name, column }) => [code(name), ' on ', code(column)])),
+      : list(t.indexes.map((index) => [code(index.name), ' on ', ...columnsInOrder(index)])),
     ...withStats.map((column) => stats(column.name, column.stats)),
   );
 }

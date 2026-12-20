@@ -71,6 +71,7 @@ describe('renderRun', () => {
   it.each([
     ...LEVEL_IDS.map((id) => [id, `levels/${id}.json`]),
     ['the four-table example', 'authoring/fixtures/star-level.json'],
+    ['the two-column index example', 'authoring/fixtures/two-column-index-level.json'],
   ])('in %s shows the engine’s costs for PostgreSQL’s plan and the best plan', (_, file) => {
     const level = readFile(file);
     const { best, optimizer, bestPlan } = level.costs;
@@ -169,6 +170,30 @@ describe('renderRun', () => {
         steps: [{ join: 'indexNestedLoop', table: 'parcels', index: 'parcels_order_id_idx' }],
       })[1],
     ).toBe('Index nested loop with parcels');
+  });
+
+  it('names skip scans and index-only scans (ADR 0007)', () => {
+    const level = readFile('authoring/fixtures/two-column-index-level.json');
+    const items = (index: string, through: string): string[] =>
+      [
+        ...runPlan(level, {
+          first: { table: 'orders', access: 'index', index },
+          steps: [{ join: 'indexNestedLoop', table: 'customers', index: through }],
+        }).querySelectorAll('.operators li span:first-child'),
+      ]
+        .map(text)
+        .slice(0, 2);
+    expect(items('orders_day_status_idx', 'customers_pkey')).toEqual([
+      'Skip scan of orders through orders_day_status_idx',
+      'Index nested loop with customers',
+    ]);
+    expect(items('orders_customer_id_status_idx', 'customers_tier_customer_id_idx')).toEqual([
+      'Index-only skip scan of orders through orders_customer_id_status_idx',
+      'Index nested loop with customers, index-only',
+    ]);
+    expect(items('orders_status_customer_id_idx', 'customers_pkey')[0]).toBe(
+      'Index-only scan of orders through orders_status_customer_id_idx',
+    );
   });
 
   it(`allows ${String(MAX_RUNS)} runs`, () => {
