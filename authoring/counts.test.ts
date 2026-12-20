@@ -2,11 +2,50 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Cardinalities, Index, Level, Scoring } from '../src/engine/level.ts';
 import { validateLevel } from '../src/engine/validate.ts';
-import { measure, measureStops, type Query, type QueryTable } from './counts.ts';
+import {
+  checkMarked,
+  measure,
+  measureStops,
+  unmarkedPagesSql,
+  type Query,
+  type QueryTable,
+} from './counts.ts';
 
 const example = JSON.parse(
   readFileSync(new URL('../tests/fixtures/example-level.json', import.meta.url), 'utf8'),
 ) as Level;
+
+describe('the pages that VACUUM left unmarked', () => {
+  it('counts those with rows in each table', () => {
+    const table = (name: string) => ({
+      name,
+      rows: 1,
+      order: 'shuffled',
+      columns: [],
+      indexes: [],
+    });
+    const spec = { seed: 1, tables: [table('a'), table('b')], afterAnalyze: [] };
+    const pages = (name: string) =>
+      `'${name}', (SELECT count(DISTINCT ("${name}".ctid::text::point)[0]::bigint) FROM "${name}" WHERE ("${name}".ctid::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map('"${name}"') WHERE NOT all_visible))`;
+    expect(unmarkedPagesSql(spec)).toBe(`SELECT json_build_object(${pages('a')}, ${pages('b')})`);
+  });
+
+  it('accepts tables with every page marked', () => {
+    expect(() => {
+      checkMarked({ a: 0, b: 0 });
+    }).not.toThrow();
+  });
+
+  it('fails if a page is not marked, naming only the tables with one', () => {
+    expect(() => {
+      checkMarked({ a: 0, payments: 23, b: 1 });
+    }).toThrow(
+      new Error(
+        "VACUUM left pages unmarked in the visibility map (23 of payments, 1 of b), so the level's counts would not be repeatable. Run authoring again.",
+      ),
+    );
+  });
+});
 
 /** Runs `measure` with each new query counting as its position, from 1. */
 function record(query: Query): { sql: string[]; cardinalities: Cardinalities } {
