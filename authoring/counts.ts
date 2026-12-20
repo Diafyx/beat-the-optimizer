@@ -18,7 +18,7 @@ import type {
 } from '../src/engine/level.ts';
 import { neededStops } from '../src/engine/stops.ts';
 import { connectedSets } from '../src/engine/validate.ts';
-import type { Filter } from './spec.ts';
+import type { Dataset, Filter } from './spec.ts';
 import { literal, quote } from './sql.ts';
 
 export interface QueryTable {
@@ -64,13 +64,40 @@ const filterSql = (table: string, filter: Filter): string =>
 export const VISIBILITY_EXTENSION =
   'CREATE EXTENSION IF NOT EXISTS pg_visibility WITH SCHEMA public';
 
+/** The pages of `table` that the visibility map doesn't mark, for a FROM. */
+const unmarkedPages = (table: string): string =>
+  `public.pg_visibility_map(${literal(quote(table))}) WHERE NOT all_visible`;
+
+/** One JSON object: each table's number of pages that VACUUM left unmarked. */
+export const unmarkedPagesSql = (spec: Dataset): string =>
+  `SELECT json_build_object(${spec.tables
+    .map(({ name }) => `${literal(name)}, (SELECT count(*) FROM ${unmarkedPages(name)})`)
+    .join(', ')})`;
+
+/**
+ * Fails unless VACUUM marked every page, from what `unmarkedPagesSql` returns.
+ * VACUUM skips a page that another process holds, and then the level's
+ * `visits` and PostgreSQL's estimates would differ from run to run.
+ */
+export function checkMarked(output: unknown): void {
+  const unmarked = Object.entries(output as Record<string, number>).filter(
+    ([, pages]) => pages !== 0,
+  );
+  if (unmarked.length > 0) {
+    const found = unmarked.map(([table, pages]) => `${String(pages)} of ${table}`).join(', ');
+    throw new Error(
+      `VACUUM left pages unmarked in the visibility map (${found}), so the level's counts would not be repeatable. Run authoring again.`,
+    );
+  }
+}
+
 /**
  * Whether a row of `table` is on a page that the visibility map doesn't mark,
  * so that an index-only scan has to visit it (ADR 0007, rule 5). A ctid is
  * (block, line), which reads as a point.
  */
 const unmarked = (table: string): string =>
-  `(${ctid(table)}::text::point)[0]::bigint IN (SELECT blkno FROM public.pg_visibility_map(${literal(quote(table))}) WHERE NOT all_visible)`;
+  `(${ctid(table)}::text::point)[0]::bigint IN (SELECT blkno FROM ${unmarkedPages(table)})`;
 
 /** Counts rows, or with `distinct` the different values of a column among them. */
 const countSql = (
