@@ -1,0 +1,244 @@
+{
+  "format": 4,
+  "id": "example-refunded-customers",
+  "title": "The refunded customers",
+  "story": [
+    "A hand-written example of a level with EXISTS, from docs/cost-model.md. It is not one of the game's levels.",
+    "Support wants to write to every customer who had a refund, once each."
+  ],
+  "sql": "SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id AND o.status = 'refunded')",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 100000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "integer",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 100000,
+            "mostCommon": [],
+            "histogram": [1, 50000, 100000],
+            "correlation": 1
+          }
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "stats": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "customers_pkey",
+          "column": "customer_id",
+          "covers": false
+        }
+      ]
+    },
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "subquery": "exists",
+      "filter": "status = 'refunded'",
+      "storedOrder": null,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "integer",
+          "stats": null
+        },
+        {
+          "name": "customer_id",
+          "type": "integer",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 80000,
+            "mostCommon": [],
+            "histogram": [1, 50000, 100000],
+            "correlation": 0.01
+          }
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 2,
+            "mostCommon": [
+              {
+                "value": "shipped",
+                "frequency": 0.998
+              },
+              {
+                "value": "refunded",
+                "frequency": 0.002
+              }
+            ],
+            "histogram": [],
+            "correlation": 0.9
+          }
+        }
+      ],
+      "indexes": [
+        {
+          "name": "orders_customer_id_idx",
+          "column": "customer_id",
+          "covers": false
+        },
+        {
+          "name": "orders_status_idx",
+          "column": "status",
+          "covers": false
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": {
+        "table": "orders",
+        "column": "customer_id"
+      },
+      "right": {
+        "table": "customers",
+        "column": "customer_id"
+      }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 100000,
+        "indexes": [
+          {
+            "index": "customers_pkey",
+            "matched": 100000
+          }
+        ]
+      },
+      {
+        "table": "orders",
+        "filtered": 2000,
+        "unique": 1500,
+        "indexes": [
+          {
+            "index": "orders_customer_id_idx",
+            "matched": 1000000
+          },
+          {
+            "index": "orders_status_idx",
+            "matched": 2000
+          }
+        ]
+      }
+    ],
+    "joins": [
+      {
+        "tables": ["customers", "orders"],
+        "rows": 1500
+      }
+    ],
+    "lookups": [
+      {
+        "outer": ["customers"],
+        "index": "orders_customer_id_idx",
+        "fetched": 982000
+      },
+      {
+        "outer": ["orders"],
+        "index": "customers_pkey",
+        "fetched": 1500
+      }
+    ],
+    "searches": [
+      {
+        "outer": ["customers"],
+        "table": "orders",
+        "compared": 198500000
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {},
+    "plan": {
+      "first": {
+        "table": "customers",
+        "access": "seq"
+      },
+      "steps": [
+        {
+          "join": "hash",
+          "scan": {
+            "table": "orders",
+            "access": "index",
+            "index": "orders_status_idx"
+          }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 1900,
+      "estimatedCost": 5200.5,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "customers",
+          "index": null,
+          "estimatedRows": 100000,
+          "estimatedCost": 1637,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 2000,
+          "estimatedCost": 3100.2,
+          "children": [
+            {
+              "nodeType": "Index Scan",
+              "relation": "orders",
+              "index": "orders_status_idx",
+              "estimatedRows": 2000,
+              "estimatedCost": 3100.2,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 23500,
+    "optimizer": 211500,
+    "bestPlan": {
+      "first": {
+        "table": "orders",
+        "access": "index",
+        "index": "orders_status_idx"
+      },
+      "steps": [
+        {
+          "join": "indexNestedLoop",
+          "table": "customers",
+          "index": "customers_pkey"
+        }
+      ]
+    }
+  },
+  "explanation": [
+    "The plan read all 100,000 customers to find the 1,500 who had a refund.",
+    "Starting from the 2,000 refunds and making them unique leaves 1,500 customers to look up."
+  ]
+}

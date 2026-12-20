@@ -2,9 +2,11 @@
 
 A level is one JSON file. It is the contract between the authoring pipeline,
 which writes it, the engine, which scores plans with it, and the app, which
-shows it. This page describes formats 1 to 3. Format 2 is format 1 plus a
-`LIMIT` ([Queries with LIMIT](#queries-with-limit)), and format 3 is format 1
-plus indexes on two columns ([Indexes on two columns](#indexes-on-two-columns)). The JSON Schema is
+shows it. This page describes formats 1 to 4. Format 2 is format 1 plus a
+`LIMIT` ([Queries with LIMIT](#queries-with-limit)), format 3 is format 1
+plus indexes on two columns ([Indexes on two columns](#indexes-on-two-columns)),
+and format 4 is format 3 plus `EXISTS` and `NOT EXISTS`, with or without an index
+on two columns ([EXISTS and NOT EXISTS](#exists-and-not-exists)). The JSON Schema is
 [`schema/level.schema.json`](../schema/level.schema.json) (draft 2020-12), and
 [`tests/fixtures/example-level.json`](../tests/fixtures/example-level.json) is
 a hand-written example, and
@@ -26,9 +28,9 @@ decoder:
   (`^[a-z_][a-z0-9_]*$`).
 
 Every object rejects unknown fields. A change that old readers cannot ignore
-raises `format`. A level with neither a `LIMIT` nor a two-column index stays
-format 1, byte for byte, so only the levels that use the new fields need a
-reader of format 2 or 3.
+raises `format`. A level with no `LIMIT`, no two-column index and no subquery
+stays format 1, byte for byte, so only the levels that use the new fields need a
+reader of a later format.
 
 ## What the player sees and what stays hidden
 
@@ -46,35 +48,35 @@ reads it.
 
 ## Fields
 
-| Field           | Type                       | Meaning                                                                                             |
-| --------------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
-| `format`        | `1`, `2` or `3`            | Format version: `2` exactly when the query has a `LIMIT`, `3` exactly when an index has two columns |
-| `id`            | string                     | Stable slug, such as `one-customer`; never changes after release                                    |
-| `title`         | string                     | Shown as the level's name                                                                           |
-| `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                                                    |
-| `sql`           | string                     | The query, as shown to the player                                                                   |
-| `tables`        | array of 1 to 4 tables     | The tables the query reads, in the order the app lists them                                         |
-| `joins`         | array of join predicates   | Equality predicates between tables; one or two per pair (rule 3)                                    |
-| `orderBy`       | column reference or `null` | The query's `ORDER BY` column, ascending                                                            |
-| `limit`         | integer, 1 or more         | Format 2 only: the query's `LIMIT`                                                                  |
-| `locks`         | array of locks             | Choices the level makes for the player                                                              |
-| `cardinalities` | object                     | True row counts the cost model needs (hidden)                                                       |
-| `optimizer`     | object                     | PostgreSQL's plan, version and settings (hidden)                                                    |
-| `costs`         | object                     | The best cost, PostgreSQL's cost and one best plan (hidden)                                         |
-| `explanation`   | array of strings           | Paragraphs shown after the run: what PostgreSQL estimated, and why                                  |
+| Field           | Type                       | Meaning                                                                                                                                              |
+| --------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`        | `1`, `2`, `3` or `4`       | Format version: `4` exactly when the query has a subquery; if not, `3` exactly when an index has two columns and `2` exactly when there is a `LIMIT` |
+| `id`            | string                     | Stable slug, such as `one-customer`; never changes after release                                                                                     |
+| `title`         | string                     | Shown as the level's name                                                                                                                            |
+| `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                                                                                                     |
+| `sql`           | string                     | The query, as shown to the player                                                                                                                    |
+| `tables`        | array of 1 to 4 tables     | The tables the query reads, in the order the app lists them                                                                                          |
+| `joins`         | array of join predicates   | Equality predicates between tables; one or two per pair (rule 3)                                                                                     |
+| `orderBy`       | column reference or `null` | The query's `ORDER BY` column, ascending                                                                                                             |
+| `limit`         | integer, 1 or more         | Format 2 only: the query's `LIMIT`                                                                                                                   |
+| `locks`         | array of locks             | Choices the level makes for the player                                                                                                               |
+| `cardinalities` | object                     | True row counts the cost model needs (hidden)                                                                                                        |
+| `optimizer`     | object                     | PostgreSQL's plan, version and settings (hidden)                                                                                                     |
+| `costs`         | object                     | The best cost, PostgreSQL's cost and one best plan (hidden)                                                                                          |
+| `explanation`   | array of strings           | Paragraphs shown after the run: what PostgreSQL estimated, and why                                                                                   |
 
 A **column reference** is `{ "table": "orders", "column": "customer_id" }`.
 
 ### Tables
 
-| Field         | Type                  | Meaning                                                                                                                          |
-| ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | name                  | Table name, unique in the level                                                                                                  |
-| `rows`        | integer               | True number of rows                                                                                                              |
-| `filter`      | string or `null`      | The query's predicates on this table, as SQL, for display                                                                        |
-| `storedOrder` | column name or `null` | The column the rows are physically stored in ascending order of                                                                  |
-| `columns`     | array of columns      | Each with `name`, `type` (the PostgreSQL type name) and `stats`                                                                  |
-| `indexes`     | array of indexes      | Each with a unique `name` and the one `column` it is on (B-tree, ascending); format 3 adds [two fields](#indexes-on-two-columns) |
+| Field         | Type                  | Meaning                                                                                                                                |
+| ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | name                  | Table name, unique in the level                                                                                                        |
+| `rows`        | integer               | True number of rows                                                                                                                    |
+| `filter`      | string or `null`      | The query's predicates on this table, as SQL, for display                                                                              |
+| `storedOrder` | column name or `null` | The column the rows are physically stored in ascending order of                                                                        |
+| `columns`     | array of columns      | Each with `name`, `type` (the PostgreSQL type name) and `stats`                                                                        |
+| `indexes`     | array of indexes      | Each with a unique `name` and the one `column` it is on (B-tree, ascending); formats 3 and 4 add [two fields](#indexes-on-two-columns) |
 
 `stats` is `null` when the player is not shown statistics for the column, or
 holds what PostgreSQL's `pg_stats` says after `ANALYZE`:
@@ -241,6 +243,37 @@ predicate or the filter `"="`, and at least one of its columns has a join
 predicate. A one-column index is looked up by its join predicate only, as in
 the other formats.
 
+### EXISTS and NOT EXISTS
+
+[ADR 0008](adr/0008-score-exists-and-not-exists.md) decides how a subquery in
+`EXISTS` or `NOT EXISTS` is scored, and
+[cost-model.md](cost-model.md#exists-and-not-exists) has the rules. Format 4 adds
+what they need, and has no `LIMIT`. It has everything format 3 adds too: every
+index has `covers`, and an index may have two columns.
+[`tests/fixtures/exists-level.json`](../tests/fixtures/exists-level.json) is a
+hand-written example.
+
+The subquery's table is one of `tables`, with one more field, and its join
+predicates are in `joins` like any other:
+
+| Field      | Type                        | Meaning                                                     |
+| ---------- | --------------------------- | ----------------------------------------------------------- |
+| `subquery` | `"exists"` or `"notExists"` | Only for a table that a subquery reads: which kind it is in |
+
+The counts in `cardinalities`, where a match is a row that passes the subquery's
+filters and every join predicate:
+
+| Field                 | Type                           | Meaning                                                                                                                                                                                           |
+| --------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unique` (`scans`)    | integer                        | Only for a table in an `EXISTS`: the different values of its join columns among the filtered rows                                                                                                 |
+| `rows` (`joins`)      | integer                        | The rows of the other tables that the subqueries leave                                                                                                                                            |
+| `fetched` (`lookups`) | integer                        | Into a subquery's table: for each outer row, the index entries up to its first match, in index order and then storage order, or all of them if none matches                                       |
+| `searches`            | `{ outer, table, compared }[]` | For each connected set of tables that a subquery's table can be joined to: for each of its rows, the table's filtered rows in storage order up to the first match, or all of them if none matches |
+
+When `outer` is only the table of an `EXISTS`, `fetched` counts one lookup for
+each unique value. There is no `lookups` entry when `outer` is only the table of a
+`NOT EXISTS`, because no plan starts there.
+
 ### Optimizer
 
 | Field      | Type         | Meaning                                                                                                                               |
@@ -339,12 +372,20 @@ in `levels/` (or on the files given, as in
    table's rows, its index matches, its filtered rows, the rows of a join, or
    a lookup's `fetched`). Every count is at least 1, since the stop's own row
    is among the rows it counts. The last row count is the limit.
-10. In format 3, `covers` is false if a join predicate or the `ORDER BY` uses
+10. In formats 3 and 4, `covers` is false if a join predicate or the `ORDER BY` uses
     another column of the table, and `second.filters` are `null` on a table
     without a filter. `visits` is there exactly when the index covers the query,
     and `skip` exactly when the scan skips. `visits` is at most the rows read,
     `matched` and `groups` are at most `entries`, and `entries` at most the
     table's rows. `groups` is 0 only when `entries` is.
+11. A subquery's table is joined to exactly one table, which no subquery reads.
+    The `ORDER BY` names none of its columns, and the query has no `LIMIT`.
+    `searches` has exactly one entry for each subquery's table and each connected
+    set of tables it can be joined to. `unique` is there exactly for a table in an
+    `EXISTS`, is at most `filtered`, and is 0 only when `filtered` is. A subquery
+    never adds rows to a join. With `L` outer rows, `m` of them with a match, and
+    `R` filtered rows, `compared` is from `m + (L − m) × R` to `L × R`, and
+    `fetched` is at least `m`.
 
 Rule 6 needs rules 1 to 5, so validation recomputes the costs only when they
 pass.

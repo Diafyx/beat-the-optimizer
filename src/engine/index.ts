@@ -21,6 +21,7 @@ export type {
   StopMerge,
   StopStart,
   StopStep,
+  Subquery,
   Table,
 } from './level.ts';
 export {

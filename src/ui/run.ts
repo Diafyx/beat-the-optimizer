@@ -61,6 +61,8 @@ function operatorName(operator: Operator): Child[] {
         code(operator.index),
         ...(operator.inOrder ? [', in stored order'] : []),
       ];
+    case 'unique':
+      return ['Make the rows of ', code(operator.table), ' unique'];
     case 'join':
       return [
         `${METHODS[operator.method]} with `,

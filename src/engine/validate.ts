@@ -6,7 +6,7 @@ import { joinPredicates, planCost } from './cost.ts';
 import { canLookUp, indexColumns, isSkipScan, noLookUp } from './indexes.ts';
 import type { ColumnRef, ExplainNode, Level, Plan, Scan, Stop, Table } from './level.ts';
 import { allowedByLocks, bestPlan, joinOrder } from './plans.ts';
-import { neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
+import { Counts, neededStops, stopKey, type NeededStep, type NeededStop } from './stops.ts';
 
 export interface LevelError {
   /** The rule's number in docs/level-format.md. */
@@ -206,7 +206,11 @@ class Validator {
   cardinalities(): void {
     const { tables, cardinalities } = this.level;
     const sets = connectedSets(this.level);
-    const lookups = sets.flatMap((outer) =>
+    // No plan starts from the table of a NOT EXISTS, so nothing is looked up for it alone.
+    const outers = sets.filter(
+      (set) => set.length > 1 || this.table(set.join())?.subquery !== 'notExists',
+    );
+    const lookups = outers.flatMap((outer) =>
       tables.flatMap((table) => {
         const columns = outer.includes(table.name)
           ? []
@@ -238,6 +242,103 @@ class Validator {
       lookups,
       cardinalities.lookups.map(({ outer, index }) => `${index} after ${setKey(outer)}`),
     );
+    this.entries(
+      'cardinalities.searches',
+      tables.flatMap(({ name, subquery }) =>
+        subquery === undefined
+          ? []
+          : sets
+              .filter(
+                (outer) =>
+                  !outer.includes(name) && joinPredicates(this.level, outer, name).length > 0,
+              )
+              .map((outer) => `${name} after ${setKey(outer)}`),
+      ),
+      (cardinalities.searches ?? []).map(({ outer, table }) => `${table} after ${setKey(outer)}`),
+    );
+  }
+
+  /** Rule 11, where a subquery can be: at the edge of the join tree, without a LIMIT. */
+  subqueries(): void {
+    const { tables, joins, orderBy, limit } = this.level;
+    for (const { name } of tables.filter(({ subquery }) => subquery !== undefined)) {
+      const partners = new Set(
+        joins.flatMap(({ left, right }) =>
+          left.table === name ? [right.table] : right.table === name ? [left.table] : [],
+        ),
+      );
+      if (partners.size !== 1) {
+        this.add(
+          11,
+          `A subquery reads ${name}, so it is joined to one table, not ${String(partners.size)}`,
+        );
+      }
+      for (const partner of partners) {
+        if (this.table(partner)?.subquery !== undefined) {
+          this.add(
+            11,
+            `A subquery reads ${name}, so it cannot be joined to ${partner}, which another reads`,
+          );
+        }
+      }
+      if (orderBy?.table === name) {
+        this.add(11, `ORDER BY names ${key(orderBy)}, which only a subquery reads`);
+      }
+      if (limit !== undefined) {
+        this.add(11, `A subquery reads ${name}, but a level with a LIMIT has no subquery`);
+      }
+    }
+  }
+
+  /** Rule 11, for the counts of a subquery, each within its bounds. Needs rules 1 to 4. */
+  searches(): void {
+    const { lookups, searches = [] } = this.level.cardinalities;
+    const counts = new Counts(this.level);
+    for (const { name, subquery, indexes } of this.level.tables) {
+      const { filtered: inner, unique } = counts.scan(name);
+      if ((subquery === 'exists') !== (unique !== undefined)) {
+        this.add(
+          11,
+          unique === undefined
+            ? `The scan count of ${name} has no unique rows, but an EXISTS reads it`
+            : `The scan count of ${name} has unique rows, but no EXISTS reads it`,
+        );
+      } else if (unique !== undefined && (unique > inner || (unique === 0 && inner > 0))) {
+        this.add(11, `${name} has ${String(unique)} unique rows among ${String(inner)}`);
+      }
+      for (const { outer, compared } of searches.filter(({ table }) => table === name)) {
+        const where = `${name} after ${setKey(outer)}`;
+        const left = counts.rows(outer);
+        const joined = counts.rows([...outer, name]);
+        if (joined > left) {
+          this.add(
+            11,
+            `${where} returns ${String(joined)} rows, but a subquery only removes rows from ${String(left)}`,
+          );
+          continue;
+        }
+        const found = subquery === 'exists' ? joined : left - joined;
+        const least = found + (left - found) * inner;
+        if (compared < least || compared > left * inner) {
+          this.add(
+            11,
+            `The search of ${where} compares ${String(compared)} rows, not ${String(least)} to ${String(left * inner)}`,
+          );
+        }
+        for (const { index, fetched } of lookups.filter(
+          (entry) =>
+            indexes.some((index) => index.name === entry.index) &&
+            setKey(entry.outer) === setKey(outer),
+        )) {
+          if (fetched < found) {
+            this.add(
+              11,
+              `The lookup count of ${index} after ${setKey(outer)} is ${String(fetched)}, below the ${String(found)} rows with a match`,
+            );
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -469,6 +570,9 @@ class Validator {
       }
     };
     scan(plan.first);
+    if (this.table(plan.first.table)?.subquery === 'notExists') {
+      fail(`starts from ${plan.first.table}, which a NOT EXISTS reads`);
+    }
     const joined = [plan.first.table];
     for (const step of plan.steps) {
       const table = step.join === 'indexNestedLoop' ? step.table : step.scan.table;
@@ -575,9 +679,11 @@ export function validateLevel(level: Level): LevelError[] {
   validator.references();
   validator.tree();
   validator.cardinalities();
+  validator.subqueries();
   if (validator.errors.length === 0) {
     validator.stops();
     validator.indexes();
+    validator.searches();
   }
   validator.plan('optimizer.plan', level.optimizer.plan);
   validator.plan('costs.bestPlan', level.costs.bestPlan);

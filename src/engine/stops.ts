@@ -55,8 +55,8 @@ function find<T>(items: readonly T[], match: (item: T) => boolean, what: string)
   return found;
 }
 
-/** The counts without the limit that the stops are bounded by. */
-class Counts {
+/** A level's counts without its limit, which bound the stops. Throws on one that is missing. */
+export class Counts {
   private readonly level: Scoring;
 
   constructor(level: Scoring) {

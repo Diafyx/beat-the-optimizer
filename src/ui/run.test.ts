@@ -72,6 +72,7 @@ describe('renderRun', () => {
     ...LEVEL_IDS.map((id) => [id, `levels/${id}.json`]),
     ['the four-table example', 'authoring/fixtures/star-level.json'],
     ['the two-column index example', 'authoring/fixtures/two-column-index-level.json'],
+    ['the EXISTS example', 'tests/fixtures/exists-level.json'],
   ])('in %s shows the engine’s costs for PostgreSQL’s plan and the best plan', (_, file) => {
     const level = readFile(file);
     const { best, optimizer, bestPlan } = level.costs;
@@ -194,6 +195,18 @@ describe('renderRun', () => {
     expect(items('orders_status_customer_id_idx', 'customers_pkey')[0]).toBe(
       'Index-only scan of orders through orders_status_customer_id_idx',
     );
+  });
+
+  it('names the step that makes the rows of an EXISTS unique (ADR 0008)', () => {
+    const level = readFile('tests/fixtures/exists-level.json');
+    const items = [
+      ...runPlan(level, level.costs.bestPlan).querySelectorAll('.operators li span:first-child'),
+    ].map(text);
+    expect(items.slice(0, 3)).toEqual([
+      'Index scan of orders through orders_status_idx',
+      'Make the rows of orders unique',
+      'Index nested loop with customers',
+    ]);
   });
 
   it(`allows ${String(MAX_RUNS)} runs`, () => {
