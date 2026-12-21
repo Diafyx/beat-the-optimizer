@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1050
+tables:
+  # 60 of the customers are resellers.
+  - name: customers
+    rows: 20000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+      - name: kind
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: person, weight: 99.7 }
+            - { value: reseller, weight: 0.3 }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  # Every order of a reseller is wholesale, and no other order is: about 3,000
+  # wholesale orders, from only 60 customers.
+  - name: orders
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: channel
+        type: text
+        values:
+          kind: follows
+          through: customer_id
+          column: kind
+          map:
+            - { from: person, to: web }
+            - { from: reseller, to: wholesale }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_channel_customer_id_idx, column: channel, second: customer_id }
+afterAnalyze: []
+level:
+  id: sixty-resellers
+  title: Sixty resellers
+  story:
+    - 'Sales wants every customer who has placed a wholesale order.'
+    - 'There are 20,000 customers, stored in customer_id order, and a million orders in no particular order. Only the 60 resellers among the customers can order wholesale, and every order they place is wholesale.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: customers, column: name }
+  filters:
+    - { table: orders, column: channel, op: '=', value: wholesale }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: exists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - 'PostgreSQL started inside the subquery. It read the 2,986 wholesale orders from orders_channel_customer_id_idx, 2,986, and made them unique by customer, 2,986. Then it hashed them with all 20,000 customers, read in full, 20,000 + 20,060, and returned 60 rows: the plan costs 46,092.'
+    - 'It knew how many wholesale orders there are, but not whose they are. It expected them to come from 2,778 different customers, as if each order had picked its customer at random. For 2,778 customers, reading the table once looked cheaper than looking each one up. They came from the 60 resellers.'
+    - "Make the orders unique as PostgreSQL did, then look up the 60 customers through customers_pkey, 4 × (60 + 60) = 480: the plan costs 6,512. PostgreSQL's statistics describe each column on its own, so they can't show that 2,986 rows share 60 customers."

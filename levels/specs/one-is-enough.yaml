@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1048
+tables:
+  - name: customers
+    rows: 50000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 750000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+afterAnalyze: []
+level:
+  id: one-is-enough
+  title: One is enough
+  story:
+    - 'The shop sends a thank-you card to every customer who has ever ordered.'
+    - 'There are 50,000 customers, stored in customer_id order, and 750,000 orders in no particular order, about 15 for each customer.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: customers, column: name }
+  filters: []
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: exists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - 'PostgreSQL read all 750,000 orders, 750,000, and made them unique by customer_id, 750,000, which left the 50,000 customers who ordered. It read all 50,000 customers, 50,000, and hashed the two, 50,000 + 50,000. With 50,000 rows from the join, the plan costs 1,700,000.'
+    - 'Its estimates were right: 750,000 orders from 50,000 customers. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 185 orders. So reading every order looked cheaper than 50,000 jumps into orders_customer_id_idx.'
+    - "Read the customers, 50,000, and look up each one's orders through orders_customer_id_idx, which holds every column the subquery needs. EXISTS asks only whether an order exists, so each lookup stops at its first entry: 4 × 50,000 + 50,000 = 250,000, and the plan costs 350,000. A join that returns every order would fetch all 750,000 entries; for EXISTS, one is enough."

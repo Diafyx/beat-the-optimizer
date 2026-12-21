@@ -1,0 +1,157 @@
+{
+  "format": 4,
+  "id": "start-inside",
+  "title": "Start inside",
+  "story": [
+    "The bank took back the payment of 500 orders as chargebacks. Finance wants the customers who had one, to call them.",
+    "There are 100,000 customers, stored in customer_id order, and a million orders in no particular order."
+  ],
+  "sql": "SELECT customers.customer_id, customers.name\nFROM customers\nWHERE EXISTS (\n  SELECT 1 FROM orders\n  WHERE orders.customer_id = customers.customer_id\n    AND orders.status = 'chargeback'\n)",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 100000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id", "covers": false }]
+    },
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "subquery": "exists",
+      "filter": "status = 'chargeback'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "status", "type": "text", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id", "covers": false },
+        { "name": "orders_customer_id_idx", "column": "customer_id", "covers": false },
+        {
+          "name": "orders_status_customer_id_idx",
+          "column": "status",
+          "second": { "column": "customer_id", "filters": ["=", null] },
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 100000,
+        "indexes": [{ "index": "customers_pkey", "matched": 100000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 500,
+        "unique": 500,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_customer_id_idx", "matched": 1000000 },
+          { "index": "orders_status_customer_id_idx", "matched": 500, "visits": 0 }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 500 }],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 997621 },
+      {
+        "outer": ["customers"],
+        "index": "orders_status_customer_id_idx",
+        "fetched": 500,
+        "visits": 0
+      },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 500 }
+    ],
+    "searches": [{ "outer": ["customers"], "table": "orders", "compared": 49875250 }]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [
+        {
+          "join": "hash",
+          "scan": { "table": "orders", "access": "index", "index": "orders_status_customer_id_idx" }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 500,
+      "estimatedCost": 1945.87,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "customers",
+          "index": null,
+          "estimatedRows": 100000,
+          "estimatedCost": 1637,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 500,
+          "estimatedCost": 18.93,
+          "children": [
+            {
+              "nodeType": "Index Only Scan",
+              "relation": "orders",
+              "index": "orders_status_customer_id_idx",
+              "estimatedRows": 500,
+              "estimatedCost": 18.93,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 5500,
+    "optimizer": 201500,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_status_customer_id_idx" },
+      "steps": [{ "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }]
+    }
+  },
+  "explanation": [
+    "PostgreSQL found the 500 chargebacks in orders_status_customer_id_idx, 500, and hashed them with all 100,000 customers, read in full: 100,000 + 100,500, and 500 for the rows it returned. The plan costs 201,500.",
+    "It knew there were 500. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 157 customers. So reading every customer looked cheaper than 500 jumps into customers_pkey.",
+    "Start inside the subquery instead. Read the 500 chargebacks, 500, and make them unique by customer, 500, so that a customer with two chargebacks counts once. Then look up those 500 customers through customers_pkey, 4 × (500 + 500) = 4,000: the plan costs 5,500. With EXISTS, a plan can start from the subquery once it makes the rows unique, and few rows there mean few lookups."
+  ]
+}

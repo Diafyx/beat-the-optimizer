@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1049
+tables:
+  - name: customers
+    rows: 100000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'customer ' }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  - name: orders
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: paid, weight: 99.95 }
+            - { value: chargeback, weight: 0.05 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+      - { name: orders_status_customer_id_idx, column: status, second: customer_id }
+afterAnalyze: []
+level:
+  id: start-inside
+  title: Start inside
+  story:
+    - 'The bank took back the payment of 500 orders as chargebacks. Finance wants the customers who had one, to call them.'
+    - 'There are 100,000 customers, stored in customer_id order, and a million orders in no particular order.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: customers, column: name }
+  filters:
+    - { table: orders, column: status, op: '=', value: chargeback }
+  joins:
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: exists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - 'PostgreSQL found the 500 chargebacks in orders_status_customer_id_idx, 500, and hashed them with all 100,000 customers, read in full: 100,000 + 100,500, and 500 for the rows it returned. The plan costs 201,500.'
+    - 'It knew there were 500. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 157 customers. So reading every customer looked cheaper than 500 jumps into customers_pkey.'
+    - 'Start inside the subquery instead. Read the 500 chargebacks, 500, and make them unique by customer, 500, so that a customer with two chargebacks counts once. Then look up those 500 customers through customers_pkey, 4 × (500 + 500) = 4,000: the plan costs 5,500. With EXISTS, a plan can start from the subquery once it makes the rows unique, and few rows there mean few lookups.'

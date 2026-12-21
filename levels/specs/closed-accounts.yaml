@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1051
+tables:
+  - name: campaigns
+    rows: 2000
+    order: campaign_id
+    columns:
+      - name: campaign_id
+        type: integer
+        values: { kind: sequence }
+      - name: code
+        type: text
+        values: { kind: label, prefix: 'promo-' }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'Campaign ' }
+    indexes:
+      - { name: campaigns_pkey, column: campaign_id, unique: true }
+  # Accounts 1 to 5,000 were closed and deleted, so the customers are 5,001 to
+  # 105,000.
+  - name: customers
+    rows: 100000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence, start: 5001 }
+      - name: signup_code
+        type: text
+        values: { kind: reference, table: campaigns, column: code }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  # The orders belong to accounts 1 to 101,000, about six each: the closed
+  # accounts have orders, and the newest 4,000 customers have none. So orders
+  # has at least as many different customer_id values as customers, though
+  # about 4,250 customers never ordered.
+  - name: orders
+    rows: 600000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: uniform, min: 1, max: 101000 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+afterAnalyze: []
+level:
+  id: closed-accounts
+  title: Closed accounts
+  story:
+    - 'Marketing wants every customer who has never ordered, with the campaign they signed up through.'
+    - 'Customer numbers are given out in order. The 5,000 oldest accounts were closed and deleted, but their orders are kept for the books. The newest 4,000 customers signed up after the last order.'
+    - 'There are 100,000 customers, stored in customer_id order, 600,000 orders in no particular order and 2,000 campaigns. Each customer keeps the code of their campaign, and no index has it.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: campaigns, column: name }
+  filters: []
+  joins:
+    - left: { table: campaigns, column: code }
+      right: { table: customers, column: signup_code }
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: notExists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - 'PostgreSQL read all 100,000 customers and all 600,000 orders and hashed them, 100,000 + 600,000 + 700,000, which left the 4,246 customers who never ordered. Then, in a nested loop, it read all 2,000 campaigns for each of them: 4,246 × 2,000 = 8,492,000. With 2,000 to read the campaigns once and 4,246 rows from each join, the plan costs 9,902,492.'
+    - 'It expected 1 customer. For NOT EXISTS, PostgreSQL compares how many different customer_id values each side has, not which ones: 100,736 in orders and 100,000 in customers. With at least as many on the side of the orders, it assumed that every customer had ordered. But 4,982 of those values belong to the closed accounts, and the newest 4,000 customers and 246 others have no orders. For one row, reading the campaigns once is cheaper than hashing them.'
+    - "Look up each customer's orders through orders_customer_id_idx instead. NOT EXISTS only needs to know whether there is one, so each lookup stops at its first entry: 4 × 100,000 + 95,754 = 495,754. Then hash the 4,246 customers left with the campaigns, 4,246 + 2,000 = 6,246: the plan costs 612,492. A count of values can't tell PostgreSQL which values match: the orders of 4,982 closed accounts hid the 4,246 customers who never ordered."

@@ -1,0 +1,147 @@
+{
+  "format": 4,
+  "id": "one-is-enough",
+  "title": "One is enough",
+  "story": [
+    "The shop sends a thank-you card to every customer who has ever ordered.",
+    "There are 50,000 customers, stored in customer_id order, and 750,000 orders in no particular order, about 15 for each customer."
+  ],
+  "sql": "SELECT customers.customer_id, customers.name\nFROM customers\nWHERE EXISTS (\n  SELECT 1 FROM orders\n  WHERE orders.customer_id = customers.customer_id\n)",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 50000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id", "covers": false }]
+    },
+    {
+      "name": "orders",
+      "rows": 750000,
+      "subquery": "exists",
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id", "covers": false },
+        { "name": "orders_customer_id_idx", "column": "customer_id", "covers": true }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 50000,
+        "indexes": [{ "index": "customers_pkey", "matched": 50000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 750000,
+        "unique": 50000,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 750000 },
+          { "index": "orders_customer_id_idx", "matched": 750000, "visits": 0 }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 50000 }],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 50000, "visits": 0 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 50000 }
+    ],
+    "searches": [{ "outer": ["customers"], "table": "orders", "compared": 2503784206 }]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "seq" },
+      "steps": [{ "join": "hash", "scan": { "table": "customers", "access": "seq" } }]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 50000,
+      "estimatedCost": 16070.5,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "customers",
+          "index": null,
+          "estimatedRows": 50000,
+          "estimatedCost": 819,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 50000,
+          "estimatedCost": 13939,
+          "children": [
+            {
+              "nodeType": "Aggregate",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50000,
+              "estimatedCost": 13939,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "orders",
+                  "index": null,
+                  "estimatedRows": 750000,
+                  "estimatedCost": 11564,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 350000,
+    "optimizer": 1700000,
+    "bestPlan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [{ "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" }]
+    }
+  },
+  "explanation": [
+    "PostgreSQL read all 750,000 orders, 750,000, and made them unique by customer_id, 750,000, which left the 50,000 customers who ordered. It read all 50,000 customers, 50,000, and hashed the two, 50,000 + 50,000. With 50,000 rows from the join, the plan costs 1,700,000.",
+    "Its estimates were right: 750,000 orders from 50,000 customers. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 185 orders. So reading every order looked cheaper than 50,000 jumps into orders_customer_id_idx.",
+    "Read the customers, 50,000, and look up each one's orders through orders_customer_id_idx, which holds every column the subquery needs. EXISTS asks only whether an order exists, so each lookup stops at its first entry: 4 × 50,000 + 50,000 = 250,000, and the plan costs 350,000. A join that returns every order would fetch all 750,000 entries; for EXISTS, one is enough."
+  ]
+}
