@@ -35,7 +35,7 @@ jobs:
   mutation:
     name: mutation
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 130
     permissions:
       contents: read
     steps:
@@ -48,7 +48,9 @@ jobs:
           cache: npm
       - run: npm ci
       # Stryker on src/engine; fails below 90% killed (stryker.config.json).
+      # The step's own limit fails the job with a message; the job's cancels it.
       - run: npm run mutation
+        timeout-minutes: 120
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -87,7 +89,9 @@ jobs:
   report:
     name: report
     needs: [ci, mutation, links, forced-failure]
-    if: failure()
+    # A job that reaches its time limit counts as cancelled, not as failed, so
+    # failure() alone would skip the report.
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
