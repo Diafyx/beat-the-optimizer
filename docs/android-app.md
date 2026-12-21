@@ -15,7 +15,9 @@ Optimizer wording and levels 11 to 23. It is also the first built with
 `GOATCOUNTER_CODE`, so it counts visits like the website. Version 4 adds
 levels 24 to 41, with `LIMIT`, four tables and joins on two columns. It also
 says when a puzzle is a rerun, and by how much the player beat the Optimizer,
-and links to where players can send feedback.
+and links to where players can send feedback. Version 5 adds levels 42 to 50,
+with indexes on two columns, skip scans, index-only scans, `EXISTS` and
+`NOT EXISTS`.
 
 ## Settings
 
