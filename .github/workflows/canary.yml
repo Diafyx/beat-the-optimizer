@@ -61,7 +61,9 @@ jobs:
   report:
     name: report
     needs: [node-current, forced-failure]
-    if: failure()
+    # A job that reaches its time limit counts as cancelled, not as failed, so
+    # failure() alone would skip the report.
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

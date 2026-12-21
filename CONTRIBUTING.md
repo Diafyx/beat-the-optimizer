@@ -275,7 +275,8 @@ a required check.
 - **Failures**: the `report` job opens one issue per workflow, titled
   "Nightly workflow failed" or "Canary workflow failed" and labelled
   `type/ci`, `area/ci` and `status/triage`. Later failures comment on that
-  issue while it is open; close it when the workflow passes again. To test
+  issue while it is open; close it when the workflow passes again. A job that
+  reaches its time limit or is cancelled counts as a failure too. To test
   this, start a run by hand with **force-failure** checked.
 - **One run at a time**: each workflow keeps at most one run waiting behind
   the running one, so a newly queued run cancels the one already waiting.
