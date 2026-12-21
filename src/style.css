@@ -653,8 +653,8 @@ details.part > summary h3 {
   --colour: var(--you);
 
   position: relative;
-  display: grid;
-  grid-template-columns: 1fr auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 0 0.75rem;
   padding: 0.75rem 0.875rem 0.875rem 1.25rem;
@@ -668,12 +668,15 @@ details.part > summary h3 {
   --colour: var(--optimizer);
 }
 
+/* The name wraps first; the count goes under it only if that is not enough. */
 .who {
+  flex: 1;
   font: italic 800 1.375rem/1 var(--cond);
   text-transform: uppercase;
 }
 
 .count {
+  margin-left: auto;
   font: italic 800 clamp(2rem, 10vw, 3rem) / 0.9 var(--cond);
   font-variant-numeric: tabular-nums;
   color: var(--colour);
@@ -696,7 +699,7 @@ details.part > summary h3 {
 }
 
 .strip {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   height: 0.875rem;
   margin-top: 0.625rem;
   background: #0a0b0d;
@@ -718,7 +721,7 @@ details.part > summary h3 {
 /* Under a LIMIT: a plan that stopped early has a white line where its strip
    ends, and says where it stopped under it. */
 .stop {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
   margin-top: 0.5rem;
   font: 600 0.9375rem/1.25 var(--cond);
   text-transform: uppercase;
@@ -838,6 +841,45 @@ details.part > summary h3 {
 
 .costs tr:nth-child(3) {
   --colour: var(--perfect);
+}
+
+/* A narrow screen: each row is one bar, with the multiple of the best under
+   the points, so even the costliest plan's result fits 320 px. */
+@media not all and (min-width: 40rem) {
+  .costs,
+  .costs tbody,
+  .costs caption {
+    display: block;
+  }
+
+  .costs tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin-block: 0.375rem;
+    background: var(--tarmac);
+    border: 1px solid var(--line);
+    border-left: 0.5rem solid var(--colour, var(--line));
+  }
+
+  .costs th,
+  .costs td,
+  .costs td:last-child {
+    background: none;
+    border: 0;
+  }
+
+  .costs th {
+    grid-row: span 2;
+    align-self: center;
+  }
+
+  .costs td {
+    padding-bottom: 0.125rem;
+  }
+
+  .costs td:last-child {
+    padding-top: 0;
+  }
 }
 
 /* Today's puzzle, the streak and the tutorial. */
