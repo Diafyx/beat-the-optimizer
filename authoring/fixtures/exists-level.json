@@ -1,0 +1,139 @@
+{
+  "format": 4,
+  "id": "tier-2-with-an-order",
+  "title": "Tier 2 with an order",
+  "story": [
+    "A hand-written example of a level with an EXISTS. It is not one of the game's levels.",
+    "List the customers of tier 2 who have ordered."
+  ],
+  "sql": "SELECT customers.customer_id\nFROM customers\nWHERE customers.tier = 2\n  AND EXISTS (\n    SELECT 1 FROM orders\n    WHERE orders.customer_id = customers.customer_id\n  )\nORDER BY customers.customer_id",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 200,
+      "filter": "tier = 2",
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "tier", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id", "covers": false }]
+    },
+    {
+      "name": "orders",
+      "rows": 300,
+      "subquery": "exists",
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "status", "type": "integer", "stats": null },
+        { "name": "day", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "orders_customer_id_idx", "column": "customer_id", "covers": true }]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": { "table": "customers", "column": "customer_id" },
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 50,
+        "indexes": [{ "index": "customers_pkey", "matched": 200 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 300,
+        "unique": 160,
+        "indexes": [{ "index": "orders_customer_id_idx", "matched": 300, "visits": 300 }]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 39 }],
+    "lookups": [
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 39, "visits": 39 },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 160 }
+    ],
+    "searches": [{ "outer": ["customers"], "table": "orders", "compared": 9402 }]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [{ "join": "hash", "scan": { "table": "orders", "access": "seq" } }]
+    },
+    "explain": {
+      "nodeType": "Sort",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 40,
+      "estimatedCost": 13.75,
+      "children": [
+        {
+          "nodeType": "Hash Join",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 40,
+          "estimatedCost": 12.58,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "estimatedRows": 300,
+              "estimatedCost": 5,
+              "children": []
+            },
+            {
+              "nodeType": "Hash",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 50,
+              "estimatedCost": 3.5,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 50,
+                  "estimatedCost": 3.5,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 595,
+    "optimizer": 1123,
+    "bestPlan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [{ "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_idx" }]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}
