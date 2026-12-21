@@ -2,8 +2,10 @@ import AxeBuilder from '@axe-core/playwright';
 import { readdirSync } from 'node:fs';
 import type { Page, TestInfo } from '@playwright/test';
 import {
+  EXISTS_LEVEL,
   LAUNCH_NOON,
   LIMIT_LEVEL,
+  NOT_EXISTS_LEVEL,
   STAR_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
@@ -86,6 +88,31 @@ test.describe('accessibility @a11y', () => {
         await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
       ).toBe(false);
     });
+
+    for (const [name, file] of [
+      ['exists', EXISTS_LEVEL],
+      ['not-exists', NOT_EXISTS_LEVEL],
+    ] as const) {
+      test(`the ${name} example at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+        page,
+      }, testInfo) => {
+        await page.setViewportSize({ width: 320, height: 640 });
+        await serveLevel(page, file);
+        await checkLevel(page, testInfo, 'needle', name, colorScheme);
+        // The question how to look for a match, which the review has passed.
+        await page.getByRole('button', { name: 'Change your plan' }).click();
+        await page.getByRole('button', { name: 'Back' }).click();
+        await expect(page.locator('#builder-title')).toHaveText(
+          'How do you look for a match in orders?',
+        );
+        expect(await blockingViolations(page, testInfo, `${name}-${colorScheme}-method`)).toEqual(
+          [],
+        );
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+        ).toBe(false);
+      });
+    }
 
     test(`a level with two-column indexes at phone width in the ${colorScheme} theme has no serious or critical violations`, async ({
       page,

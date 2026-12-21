@@ -73,6 +73,8 @@ describe('renderRun', () => {
     ['the four-table example', 'authoring/fixtures/star-level.json'],
     ['the two-column index example', 'authoring/fixtures/two-column-index-level.json'],
     ['the EXISTS example', 'tests/fixtures/exists-level.json'],
+    ['the authored EXISTS example', 'authoring/fixtures/exists-level.json'],
+    ['the authored NOT EXISTS example', 'authoring/fixtures/not-exists-level.json'],
   ])('in %s shows the engine’s costs for PostgreSQL’s plan and the best plan', (_, file) => {
     const level = readFile(file);
     const { best, optimizer, bestPlan } = level.costs;
@@ -207,6 +209,24 @@ describe('renderRun', () => {
       'Make the rows of orders unique',
       'Index nested loop with customers',
     ]);
+  });
+
+  it.each([
+    ['exists', 'best', 'Index nested loop semi-join with orders, index-only'],
+    ['exists', 'optimizer', 'Hash semi-join with orders'],
+    ['not-exists', 'best', 'Index nested loop anti-join with orders, index-only'],
+    ['not-exists', 'optimizer', 'Hash anti-join with orders'],
+  ])('names a join into the table of the %s example in the %s plan', (name, which, join) => {
+    const level = readFile(`authoring/fixtures/${name}-level.json`);
+    const plan = which === 'best' ? level.costs.bestPlan : level.optimizer.plan;
+    const items = [...runPlan(level, plan).querySelectorAll('.operators li span:first-child')].map(
+      text,
+    );
+    expect(items).toContain(join);
+    // A join into a table outside the subquery keeps its name.
+    expect(items.filter((item) => / with (customers|regions)/.test(item))).not.toContainEqual(
+      expect.stringMatching(/semi|anti/),
+    );
   });
 
   it(`allows ${String(MAX_RUNS)} runs`, () => {

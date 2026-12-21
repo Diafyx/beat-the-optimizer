@@ -1,6 +1,8 @@
 import { readdirSync } from 'node:fs';
 import {
+  EXISTS_LEVEL,
   LIMIT_LEVEL,
+  NOT_EXISTS_LEVEL,
   STAR_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
@@ -153,6 +155,74 @@ test.describe('plan builder', () => {
     await page.getByRole('button', { name: /^Race/ }).click();
     await page.getByText('Why?').click();
     await expect(page.locator('.operators')).toContainText('Skip scan of orders');
+    expect(await wide()).toBe(false);
+  });
+
+  test('plays a level with an EXISTS to the review and races it, 320 px wide', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, EXISTS_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Tier 2 with an order');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The query' }).click();
+    await expect(page.locator('.sql')).toContainText('AND EXISTS (');
+    await page.getByRole('heading', { name: 'Joins' }).click();
+    await expect(page.getByText('each row of customers with a match is kept once.')).toBeVisible();
+    expect(await wide()).toBe(false);
+    await expect(page.getByRole('button', { name: /^orders/ })).toContainText('in the EXISTS');
+    await page.getByRole('button', { name: /^customers/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(title(page)).toHaveText('How do you look for a match in orders?');
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^Compare pairs until the first match/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(summary(page)).toHaveText([
+      'Read every row of customers Seq scan',
+      'Keep rows with a match in orders: compare pairs until the first match Nested loop semi-join',
+      'Read every row of orders Seq scan',
+    ]);
+    expect(await wide()).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await page.getByText('Why?').click();
+    await expect(page.locator('.operators')).toContainText('Nested loop semi-join with orders');
+    expect(await wide()).toBe(false);
+  });
+
+  test('plays a level with a NOT EXISTS to the review and races it, 320 px wide', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, NOT_EXISTS_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Zone 1 without a return');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The tables' }).click();
+    await expect(page.getByText('Read only in the NOT EXISTS.')).toBeVisible();
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^regions/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await page.getByRole('button', { name: /^Match them in one pass/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(title(page)).toHaveText('How do you look for a match in orders?');
+    await expect(page.getByRole('button', { name: /Hash anti-join$/ })).toBeVisible();
+    expect(await wide()).toBe(false);
+    await page
+      .getByRole('button', { name: /^Look each one up by customer_id, then status/ })
+      .click();
+    await expect(summary(page).last()).toHaveText(
+      'Keep rows with no match in orders: look each one up by customer_id, then status, staying in the index, until the first match Index nested loop anti-join, index-only, through orders_customer_id_status_idx',
+    );
+    expect(await wide()).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await expect(page.locator('.verdict')).toContainText('Yours is the perfect plan.');
+    await page.getByText('Why?').click();
+    await expect(page.locator('.operators')).toContainText(
+      'Index nested loop anti-join with orders, index-only',
+    );
     expect(await wide()).toBe(false);
   });
 

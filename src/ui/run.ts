@@ -11,6 +11,7 @@ import { el, type Child } from './dom.ts';
 import { formatCount, formatRatio } from './format.ts';
 import { scanName } from './index-words.ts';
 import { describeMiss, worstMiss } from './reveal.ts';
+import { joinName, subqueryOf } from './subquery-words.ts';
 
 /** Runs per puzzle. */
 export const MAX_RUNS = 4;
@@ -24,13 +25,6 @@ const FRAMES = 24;
 
 const code = (text: string): HTMLElement => el('code', {}, text);
 
-const METHODS = {
-  hash: 'Hash join',
-  nestedLoop: 'Nested loop',
-  merge: 'Merge join',
-  indexNestedLoop: 'Index nested loop',
-} as const;
-
 /** `cost` as a multiple of the best cost, such as `2.41× best`. */
 export const timesBest = (cost: number, best: number): string =>
   `${formatRatio(cost / Math.max(best, 1))} best`;
@@ -38,8 +32,8 @@ export const timesBest = (cost: number, best: number): string =>
 const rows = (n: number): string => `${formatCount(n)} ${n === 1 ? 'row' : 'rows'}`;
 
 /** What an operator did, and under a LIMIT whether it stopped early or kept only the first rows. */
-function operatorLabel(operator: Operator): Child[] {
-  const label = operatorName(operator);
+function operatorLabel(level: Level, operator: Operator): Child[] {
+  const label = operatorName(level, operator);
   if (operator.kind === 'sort' && operator.keep !== undefined) {
     return [...label, `, keeping the first ${rows(operator.keep)}`];
   }
@@ -49,7 +43,7 @@ function operatorLabel(operator: Operator): Child[] {
   return label;
 }
 
-function operatorName(operator: Operator): Child[] {
+function operatorName(level: Level, operator: Operator): Child[] {
   switch (operator.kind) {
     case 'seqScan':
       return ['Seq scan of ', code(operator.table)];
@@ -63,12 +57,16 @@ function operatorName(operator: Operator): Child[] {
       ];
     case 'unique':
       return ['Make the rows of ', code(operator.table), ' unique'];
-    case 'join':
+    case 'join': {
+      // The table this step joins; a join into a subquery's table is a
+      // semi-join or an anti-join (ADR 0008, rule 2).
+      const table = String(operator.tables.at(-1));
       return [
-        `${METHODS[operator.method]} with `,
-        code(String(operator.tables.at(-1))),
+        `${joinName(operator.method, subqueryOf(level, table))} with `,
+        code(table),
         ...(operator.indexOnly === true ? [', index-only'] : []),
       ];
+    }
     case 'joinOutput':
       return [`Join output, ${formatCount(operator.rows)} rows`];
     case 'sort':
@@ -167,7 +165,7 @@ function result(
           el(
             'li',
             {},
-            el('span', {}, ...operatorLabel(operator)),
+            el('span', {}, ...operatorLabel(level, operator)),
             el('span', {}, formatCount(operator.cost)),
           ),
         ),

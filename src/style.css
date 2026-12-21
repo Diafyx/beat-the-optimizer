@@ -799,9 +799,10 @@ details.part > summary h3 {
   border-spacing: 0 0.375rem;
 }
 
+/* Less padding on a narrow phone, so a long cost and ratio still fit. */
 .costs th,
 .costs td {
-  padding: 0.75rem 1rem;
+  padding: 0.75rem clamp(0.5rem, 3vw, 1rem);
   text-align: left;
   background: var(--tarmac);
   border-block: 1px solid var(--line);

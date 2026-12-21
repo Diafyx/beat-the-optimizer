@@ -3,10 +3,19 @@
  * player see. It never reads `cardinalities`, `optimizer`, `costs` or
  * `explanation`, which give away the answer.
  */
-import type { Column, ColumnStats, JoinMethod, Level, Lock, Table } from '../engine/index.ts';
+import type {
+  Column,
+  ColumnStats,
+  JoinMethod,
+  JoinPredicate,
+  Level,
+  Lock,
+  Table,
+} from '../engine/index.ts';
 import { el } from './dom.ts';
 import { formatCorrelation, formatCount, formatShare, formatValue } from './format.ts';
 import { columnsInOrder } from './index-words.ts';
+import { KEYWORDS, subqueryOf } from './subquery-words.ts';
 
 const METHODS: Readonly<Record<JoinMethod, string>> = {
   hash: 'a hash join',
@@ -118,6 +127,9 @@ function table(t: Table): HTMLElement {
     { class: 'table', 'aria-labelledby': `table-${t.name}` },
     el('h4', { id: `table-${t.name}` }, code(t.name)),
     storage(t),
+    ...(t.subquery === undefined
+      ? []
+      : [el('p', {}, 'Read only in the ', code(KEYWORDS[t.subquery]), '.')]),
     ...(t.filter === null ? [] : [el('p', {}, 'Filter: ', code(t.filter))]),
     el('p', { class: 'label' }, 'Columns'),
     list(t.columns.map(({ name, type }) => [code(name), ` ${type}`])),
@@ -171,10 +183,32 @@ function limit(rows: number, orderBy: Level['orderBy']): HTMLElement[] {
   ];
 }
 
+const ref = ({ table: name, column }: { table: string; column: string }): string =>
+  `${name}.${column}`;
+
+/**
+ * A join of the query. A join into the table of a subquery also says which
+ * rows of the other table it keeps (ADR 0008, rule 2).
+ */
+function join(level: Level, { left, right }: JoinPredicate): (Node | string)[] {
+  const predicate = code(`${ref(left)} = ${ref(right)}`);
+  // A subquery's table is joined to a table outside it (ADR 0008, rule 1).
+  const inLeft = subqueryOf(level, left.table);
+  const subquery = inLeft ?? subqueryOf(level, right.table);
+  if (subquery === undefined) return [predicate];
+  const outer = inLeft === undefined ? left.table : right.table;
+  return [
+    predicate,
+    ', in the ',
+    code(KEYWORDS[subquery]),
+    ': each row of ',
+    code(outer),
+    subquery === 'exists' ? ' with a match is kept once.' : ' with no match is kept.',
+  ];
+}
+
 /** The level's story, query, tables, joins, limit and locks. */
 export function renderLevel(level: Level): HTMLElement {
-  const ref = ({ table: name, column }: { table: string; column: string }): string =>
-    `${name}.${column}`;
   return el(
     'article',
     { class: 'level', 'aria-labelledby': 'level-title' },
@@ -184,12 +218,7 @@ export function renderLevel(level: Level): HTMLElement {
     fold(level.tables.length === 1 ? 'The table' : 'The tables', ...level.tables.map(table)),
     ...(level.joins.length === 0
       ? []
-      : [
-          fold(
-            'Joins',
-            list(level.joins.map(({ left, right }) => [code(`${ref(left)} = ${ref(right)}`)])),
-          ),
-        ]),
+      : [fold('Joins', list(level.joins.map((predicate) => join(level, predicate))))]),
     ...(level.orderBy === null
       ? []
       : [
