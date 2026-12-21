@@ -33,6 +33,26 @@ export const TWO_COLUMN_INDEX_EXAMPLE: Target = {
   level: 'authoring/fixtures/two-column-index-level.json',
 };
 
+/** The examples with a subquery, whose counts a test also measures on their rows. */
+export const EXISTS_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/exists-spec.yaml',
+  level: 'authoring/fixtures/exists-level.json',
+};
+export const NOT_EXISTS_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/not-exists-spec.yaml',
+  level: 'authoring/fixtures/not-exists-level.json',
+};
+
+/** Every example, in the order they are authored. */
+export const EXAMPLES: readonly Target[] = [
+  EXAMPLE,
+  LIMIT_EXAMPLE,
+  STAR_EXAMPLE,
+  TWO_COLUMN_INDEX_EXAMPLE,
+  EXISTS_EXAMPLE,
+  NOT_EXISTS_EXAMPLE,
+];
+
 /**
  * What `npm run author-level` writes: the examples, then `levels/<name>.json`
  * for each `levels/specs/<name>.yaml`. Throws if it was given arguments, or
@@ -53,7 +73,7 @@ export function authoringTargets(
   if (orphans.length > 0) {
     throw new Error(`These level files have no spec in levels/specs/: ${orphans.join(', ')}`);
   }
-  return [EXAMPLE, LIMIT_EXAMPLE, STAR_EXAMPLE, TWO_COLUMN_INDEX_EXAMPLE, ...targets];
+  return [...EXAMPLES, ...targets];
 }
 
 /** `attempt()`, retried after `wait()` until it returns or has thrown `times` times. */

@@ -111,6 +111,7 @@ Weights need not add up to 100. A `weighted` column of 1,000 rows with weights
 | `select`      | array of column refs     | The columns the query returns                                                                               |
 | `filters`     | array of filters         | Predicates on one column each; a row must pass all of them                                                  |
 | `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, one or two per pair, as in level files                |
+| `subqueries`  | array, optional          | The tables that an `EXISTS` or a `NOT EXISTS` reads: see [Subqueries](#subqueries)                          |
 | `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending                                                                    |
 | `limit`       | integer, optional        | The query's `LIMIT`; the level file is then format 2 ([ADR 0006](adr/0006-score-limit-where-plans-stop.md)) |
 | `locks`       | array of locks           | As in [level files](level-format.md#locks)                                                                  |
@@ -159,6 +160,38 @@ joined by `AND`. Names are not quoted, so they read as
 written: a name that is a reserved word in SQL, such as `order`, fails when
 PostgreSQL plans the query.
 
+### Subqueries
+
+`subqueries` names the tables that the query reads only to ask whether a match
+exists. Each entry is `{ table, kind }`, with `kind` either `exists` or
+`notExists`. The level file is then format 4
+([ADR 0008](adr/0008-score-exists-and-not-exists.md)):
+
+```yaml
+filters:
+  - { table: customers, column: city, op: '=', value: lisbon }
+  - { table: orders, column: status, op: '=', value: refunded }
+joins:
+  - left: { table: customers, column: customer_id }
+    right: { table: orders, column: customer_id }
+subqueries:
+  - { table: orders, kind: exists }
+```
+
+The table's filters and its join are written like any other, and the pipeline
+puts them inside the subquery:
+
+```sql
+SELECT customers.name
+FROM customers
+WHERE customers.city = 'lisbon'
+  AND EXISTS (
+    SELECT 1 FROM orders
+    WHERE orders.customer_id = customers.customer_id
+      AND orders.status = 'refunded'
+  )
+```
+
 ## Checks
 
 Loading a spec checks the schema, then:
@@ -178,7 +211,9 @@ Loading a spec checks the schema, then:
 - `level.joins` connect every table as a tree of joined pairs, so 1 table has
   none, 2 have 1, 3 have 2 and 4 have 3. Each pair is joined on one column,
   or on two different ones, but only one with a `limit`;
-- a level with a `limit` has no index on two columns.
+- a level with a `limit` has no index on two columns and no subquery;
+- each of `subqueries` names a different table, joined to exactly one other
+  table, which no subquery reads. `select` and `orderBy` don't name it.
 
 ## Output
 
@@ -197,21 +232,22 @@ value with no mapping, or if the column a `follows` reference points to
 repeats a value.
 
 The authoring pipeline runs `load.sql`, then `ANALYZE`, then
-`after-analyze.sql`. If some index has two columns, it runs `VACUUM ANALYZE`
-instead, so that an index-only scan visits only pages that `afterAnalyze`
+`after-analyze.sql`. If some index has two columns, or the query has a
+subquery, it runs `VACUUM ANALYZE` instead, so that an index-only scan visits only pages that `afterAnalyze`
 changed. A unique index on repeated values, or repeated pairs of them, fails
 before anything is written.
 
 ## Authoring
 
 `npm run author-level` writes `levels/<name>.json` for each
-`levels/specs/<name>.yaml`, and the four example levels in `authoring/fixtures/`
+`levels/specs/<name>.yaml`, and the six example levels in `authoring/fixtures/`
 from their specs, so that changes to the pipeline run against PostgreSQL even
 without levels. `limit-spec.yaml` has a `LIMIT`; a unit test measures its
 stops on the generated rows too, and compares them with the ones PostgreSQL
 measured in `limit-level.json`. `two-column-index-spec.yaml` has indexes on two
-columns, and a unit test compares its counts in the same way. `star-spec.yaml`
-has four tables. It fails if a level file in `levels/` has no spec. It needs
+columns, `exists-spec.yaml` an `EXISTS` and `not-exists-spec.yaml` a
+`NOT EXISTS`, and unit tests compare their counts in the same way.
+`star-spec.yaml` has four tables. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
 
@@ -220,7 +256,7 @@ variables of a superuser. It:
 2. for each spec, drops and recreates the schema `authoring`, and loads
    `load.sql` there;
 3. runs `ANALYZE` on the tables, then `after-analyze.sql`. In a level with an
-   index on two columns, it runs `CHECKPOINT` and `VACUUM ANALYZE` instead of
+   index on two columns or a subquery, it runs `CHECKPOINT` and `VACUUM ANALYZE` instead of
    `ANALYZE`. `VACUUM` doesn't mark a page as visible while a checkpoint writes
    it, so authoring fails if a page with rows is left unmarked;
 4. reads the PostgreSQL version, the settings, the statistics of the
@@ -234,7 +270,11 @@ variables of a superuser. It:
    comparison, such as `(orders.created_at, orders.ctid) <= ('2026-03-01', '(4,7)'::tid)`.
    In a level with an index on two columns, it also counts what
    [ADR 0007](adr/0007-score-two-column-indexes.md), rule 9 lists. `visits` comes
-   from `pg_visibility`, an extension that PostgreSQL comes with;
+   from `pg_visibility`, an extension that PostgreSQL comes with.
+   With a subquery, it counts what
+   [ADR 0008](adr/0008-score-exists-and-not-exists.md), rule 8 lists. Window
+   functions find each outer row's first match: in storage order for `compared`,
+   and in index order for `fetched`;
 5. builds the level in [`authoring/level.ts`](../authoring/level.ts), with
    costs from the engine, fails if it breaks any rule of the
    [level format](level-format.md), and writes it formatted by Prettier.
@@ -259,8 +299,8 @@ level should not rely on both.
 
 ### When PostgreSQL reads an index in another way
 
-In a level with an index on two columns, the model scores an index that covers
-the query as index-only, and every other index as one that visits the table for
+In a level with an index on two columns or a subquery, the model scores an index
+that covers the query as index-only, and every other index as one that visits the table for
 each match. Authoring fails with `PostgreSQL reads … through …, but the level
 scores it as …` if PostgreSQL's plan does something else:
 
@@ -268,12 +308,31 @@ scores it as …` if PostgreSQL's plan does something else:
   This should be rare: the pipeline has just run `VACUUM`, so the planner expects
   an index-only scan to skip the table. Make the query need a column the index
   doesn't have, or drop the index.
-- An Index Only Scan in a level with one-column indexes only has no rule to score
-  it. Add a column to `select` that the index doesn't have.
+- An Index Only Scan in a level with one-column indexes only, and no subquery, has
+  no rule to score it. Add a column to `select` that the index doesn't have.
 
 Authoring also fails if an index nested loop's lookup would have to search in
 many places of the index (rule 7): its first column needs a join predicate or an
 `=` filter.
+
+### When PostgreSQL plans a subquery in another way
+
+A plan either starts from the table of an `EXISTS`, with its rows made unique, or
+joins a subquery's table with a semi-join or an anti-join. Authoring fails if
+PostgreSQL does something else ([ADR 0008](adr/0008-score-exists-and-not-exists.md),
+rule 9):
+
+- `PostgreSQL makes the rows of … unique and joins them to other tables …`: it made
+  them unique in the middle of the plan. Change which tables are selective, so
+  that it starts from the subquery or uses a semi-join.
+- `PostgreSQL joins …, which a subquery reads, with an ordinary …`: a unique index
+  on the join columns shows that no outer row has two matches, so the query is an
+  ordinary join. Drop the index, or make it one that isn't unique.
+- `PostgreSQL looks for the first match in … with a Bitmap Heap Scan`: the model
+  has no rule for it, because such a scan doesn't stop at the first match. Fewer
+  matches for each outer row make an index scan more likely.
+- `PostgreSQL runs a subquery as a filter, a SubPlan`: it didn't turn the subquery
+  into a join. The queries that the pipeline writes should always become one.
 
 ### When PostgreSQL chooses a bushy plan
 

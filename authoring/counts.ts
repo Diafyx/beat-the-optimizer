@@ -1,9 +1,10 @@
 /**
  * Measures a level's true cardinalities (docs/level-format.md, Cardinalities)
  * on the generated data: one count query for every entry rule 4 requires, run
- * by the caller, and for indexes on two columns those of ADR 0007, rule 9.
- * With a LIMIT, measureStops measures the stops
- * the same way, after one query that finds each stop's row (ADR 0006, rule 8).
+ * by the caller, for indexes on two columns those of ADR 0007, rule 9, and for
+ * subqueries those of ADR 0008, rule 8. With a LIMIT, measureStops measures the
+ * stops the same way, after one query that finds each stop's row (ADR 0006,
+ * rule 8).
  */
 import { joinPredicates } from '../src/engine/cost.ts';
 import { canLookUp, indexColumns, isSkipScan } from '../src/engine/indexes.ts';
@@ -15,6 +16,7 @@ import type {
   JoinPredicate,
   Scoring,
   Stop,
+  Subquery,
 } from '../src/engine/level.ts';
 import { neededStops } from '../src/engine/stops.ts';
 import { connectedSets } from '../src/engine/validate.ts';
@@ -26,6 +28,8 @@ export interface QueryTable {
   /** The query's predicates on this table; a row must pass all of them. */
   readonly filters: readonly Filter[];
   readonly indexes: readonly Index[];
+  /** The subquery that reads the table, if one does: its filters and joins are inside it. */
+  readonly subquery?: Subquery;
 }
 
 /** The parts of a level's query that its cardinalities depend on. */
@@ -105,14 +109,18 @@ export function checkMarked(output: unknown): void {
   }
 }
 
-/** Counts rows, or with `distinct` the different values of a column among them. */
-const countSql = (
-  tables: readonly string[],
-  where: readonly string[],
-  distinct: ColumnRef | null,
-): string =>
-  `SELECT count(${distinct === null ? '*' : `DISTINCT ${column(distinct)}`}) FROM ${tables.map(quote).join(', ')}` +
+/** `SELECT <selected> FROM <from> WHERE <where>`, with as many conditions as there are. */
+const selectSql = (selected: string, from: readonly string[], where: readonly string[]): string =>
+  `SELECT ${selected} FROM ${from.join(', ')}` +
   (where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`);
+
+/** The rows of a set of joined tables, as the parts of a query that returns them. */
+interface Rows {
+  readonly from: readonly string[];
+  /** The join predicates, then the filters. */
+  readonly predicates: readonly string[];
+  readonly filters: readonly string[];
+}
 
 /** Runs count queries, each distinct one once, with the query's filters and joins as SQL. */
 class Counter {
@@ -130,7 +138,12 @@ class Counter {
     where: readonly string[],
     distinct: ColumnRef | null = null,
   ): number {
-    const sql = countSql(tables, where, distinct);
+    const counted = distinct === null ? '*' : `DISTINCT ${column(distinct)}`;
+    return this.number(selectSql(`count(${counted})`, tables.map(quote), where));
+  }
+
+  /** The one number that `sql` returns. */
+  number(sql: string): number {
     const known = this.counted.get(sql);
     if (known !== undefined) return known;
     const rows = this.count(sql);
@@ -169,6 +182,131 @@ class Counter {
       .filter(({ left, right }) => tables.includes(left.table) && tables.includes(right.table))
       .map(({ left, right }) => equal(left, right));
   }
+
+  /** The predicates that join `table` to the tables of `outer`, as SQL. */
+  joining(outer: readonly string[], table: string): string[] {
+    return joinPredicates(this.query, outer, table).map(([left, inner]) => equal(left, inner));
+  }
+
+  /** The subquery that reads `table`, if one does. */
+  subquery(table: string): Subquery | undefined {
+    return this.query.tables.find(({ name }) => name === table)?.subquery;
+  }
+
+  /** The different columns that a subquery's `table` is joined on, as SQL. */
+  joinColumns(table: string): string {
+    const columns = this.query.joins
+      .flatMap(({ left, right }) => [left, right])
+      .filter((ref) => ref.table === table)
+      .map(column);
+    return [...new Set(columns)].join(', ');
+  }
+
+  /**
+   * The rows of `tables`, which the query's joins connect. A subquery keeps or
+   * removes rows of the other tables and adds none. The table of an EXISTS on
+   * its own has its unique rows, where a plan can start (ADR 0008, rule 5).
+   */
+  rows(tables: readonly string[]): Rows {
+    const outside = tables.filter((name) => this.subquery(name) === undefined);
+    if (outside.length === 0) {
+      return {
+        from: tables.map(
+          (name) =>
+            `(${selectSql(`DISTINCT ${this.joinColumns(name)}`, [quote(name)], this.filters([name]))}) AS ${quote(name)}`,
+        ),
+        predicates: [],
+        filters: [],
+      };
+    }
+    const subqueries = tables
+      .filter((name) => !outside.includes(name))
+      .map((name) => {
+        const inside = [...this.joining(outside, name), ...this.filters([name])];
+        const exists = `EXISTS (${selectSql('1', [quote(name)], inside)})`;
+        return this.subquery(name) === 'exists' ? exists : `NOT ${exists}`;
+      });
+    return {
+      from: outside.map(quote),
+      predicates: this.predicates(outside),
+      filters: [...this.filters(outside), ...subqueries],
+    };
+  }
+
+  /** How many rows `rows(tables)` has. */
+  countRows(tables: readonly string[]): number {
+    const { from, predicates, filters } = this.rows(tables);
+    return this.number(selectSql('count(*)', from, [...predicates, ...filters]));
+  }
+}
+
+/**
+ * What a nested loop compares to find the first match of each row of `outer`
+ * in a subquery's `table` (ADR 0008, rule 3). Each outer row with a match
+ * compares the table's filtered rows, in storage order, up to it. The others
+ * compare all of them, which are too many to count one by one.
+ */
+function measureSearch(counter: Counter, outer: readonly string[], table: string): number {
+  const { from, predicates, filters } = counter.rows(outer);
+  const columns = counter.joinColumns(table);
+  const own = counter.filters([table]);
+  // Names have no spaces, so these two cannot be columns of the table.
+  const placed = selectSql(
+    `${columns}, row_number() OVER (ORDER BY ${ctid(table)}) AS "row place"`,
+    [quote(table)],
+    own,
+  );
+  const first = `SELECT ${columns}, min("row place") AS "first match" FROM (${placed}) AS ${quote(table)} GROUP BY ${columns}`;
+  const compared = counter.number(
+    selectSql(
+      `coalesce(sum(${quote(table)}."first match"), 0)`,
+      [...from, `(${first}) AS ${quote(table)}`],
+      [...predicates, ...counter.joining(outer, table), ...filters],
+    ),
+  );
+  const left = counter.countRows(outer);
+  const joined = counter.countRows([...outer, table]);
+  const unmatched = counter.subquery(table) === 'exists' ? left - joined : joined;
+  return unmatched * counter.run([table], own) + compared;
+}
+
+/**
+ * The index entries that lookups into a subquery's `table` fetch up to each
+ * outer row's first match, in index order and then storage order, or all of
+ * them if none matches (ADR 0008, rule 3). `where` finds the entries. Returns
+ * the count, and with `visits` the count of those on unmarked pages.
+ */
+function measureFirstMatches(
+  counter: Counter,
+  outer: readonly string[],
+  table: string,
+  index: Index,
+  where: readonly string[],
+): { readonly fetched: number; readonly visits?: number } {
+  const { from } = counter.rows(outer);
+  const outerRow = outer.filter((name) => counter.subquery(name) === undefined).map(ctid);
+  const inOrder = [
+    ...indexColumns(index).map((name) => column({ table, column: name })),
+    ctid(table),
+  ];
+  const match = [...counter.joining(outer, table), ...counter.filters([table])];
+  const before =
+    `count(*) FILTER (WHERE ${match.join(' AND ')}) OVER (PARTITION BY ${outerRow.join(', ')}` +
+    ` ORDER BY ${inOrder.join(', ')} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS "matches before"`;
+  const count = (selected: string, conditions: readonly string[]): number =>
+    counter.number(
+      selectSql(
+        'count(*)',
+        [`(${selectSql(selected, [...from, quote(table)], where)}) AS "entries"`],
+        ['"matches before" = 0', ...conditions],
+      ),
+    );
+  return {
+    fetched: count(before, []),
+    ...(index.covers === true
+      ? { visits: count(`${before}, ${unmarked(table)} AS "visited"`, ['"visited"']) }
+      : {}),
+  };
 }
 
 /** What a scan of `index` reads (docs/level-format.md, Cardinalities). */
@@ -199,28 +337,31 @@ function measureScan(counter: Counter, table: string, index: Index): IndexCardin
  */
 export function measure(query: Query, count: (sql: string) => number): Cardinalities {
   const counter = new Counter(query, count);
-  const run = counter.run.bind(counter);
-  const filters = counter.filters.bind(counter);
-  const predicates = counter.predicates.bind(counter);
   const sets = connectedSets(query);
+  // No plan starts from the table of a NOT EXISTS, so nothing is looked up for it alone.
+  const outers = sets.filter(
+    (set) => set.length > 1 || counter.subquery(set.join()) !== 'notExists',
+  );
 
   return {
-    scans: query.tables.map(({ name, indexes }) => ({
+    scans: query.tables.map(({ name, subquery, indexes }) => ({
       table: name,
-      filtered: run([name], filters([name])),
+      filtered: counter.run([name], counter.filters([name])),
+      ...(subquery === 'exists' ? { unique: counter.countRows([name]) } : {}),
       indexes: indexes.map((index) => measureScan(counter, name, index)),
     })),
     joins: sets
       .filter((set) => set.length > 1)
-      .map((set) => ({ tables: set, rows: run(set, [...predicates(set), ...filters(set)]) })),
+      .map((set) => ({ tables: set, rows: counter.countRows(set) })),
     // An index nested loop fetches the inner rows that match each outer row
     // on the predicates of its index's columns, before any other predicate of
     // the join and the inner table's filters. Only an index on two columns
     // also uses filters: those on a column with no join predicate.
-    lookups: sets.flatMap((outer) =>
+    lookups: outers.flatMap((outer) =>
       query.tables
         .filter(({ name }) => !outer.includes(name))
-        .flatMap(({ name, indexes }) => {
+        .flatMap(({ name, subquery, indexes }) => {
+          const rows = counter.rows(outer);
           const joined = joinPredicates(query, outer, name);
           const on = joined.map(([, inner]) => inner.column);
           return indexes
@@ -228,26 +369,51 @@ export function measure(query: Query, count: (sql: string) => number): Cardinali
             .map((index) => {
               const columns = indexColumns(index);
               const where = [
-                ...predicates(outer),
+                ...rows.predicates,
                 ...joined
                   .filter(([, inner]) => columns.includes(inner.column))
                   .map(([left, inner]) => equal(left, inner)),
-                ...filters(outer),
+                ...rows.filters,
                 ...columns
                   .filter((one) => !on.includes(one))
                   .flatMap((one) => counter.indexCondition(name, one)),
               ];
+              if (subquery !== undefined) {
+                return {
+                  outer,
+                  index: index.name,
+                  ...measureFirstMatches(counter, outer, name, index, where),
+                };
+              }
+              const fetched = (conditions: readonly string[]): number =>
+                counter.number(selectSql('count(*)', [...rows.from, quote(name)], conditions));
               return {
                 outer,
                 index: index.name,
-                fetched: run([...outer, name], where),
-                ...(index.covers === true
-                  ? { visits: run([...outer, name], [...where, unmarked(name)]) }
-                  : {}),
+                fetched: fetched(where),
+                ...(index.covers === true ? { visits: fetched([...where, unmarked(name)]) } : {}),
               };
             });
         }),
     ),
+    ...(query.tables.some(({ subquery }) => subquery !== undefined)
+      ? {
+          searches: sets.flatMap((outer) =>
+            query.tables
+              .filter(
+                ({ name, subquery }) =>
+                  subquery !== undefined &&
+                  !outer.includes(name) &&
+                  counter.joining(outer, name).length > 0,
+              )
+              .map(({ name }) => ({
+                outer,
+                table: name,
+                compared: measureSearch(counter, outer, name),
+              })),
+          ),
+        }
+      : {}),
   };
 }
 

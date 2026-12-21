@@ -1,0 +1,91 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+# A small spec with a NOT EXISTS, a join outside it and indexes on two columns,
+# for the tests: integer columns only, so a test can measure its counts on the
+# generated rows and compare them with what PostgreSQL measured
+# (authoring/subquery-check.test.ts). Real level specs are in levels/specs/.
+seed: 153
+tables:
+  - name: regions
+    rows: 10
+    order: region_id
+    columns:
+      - name: region_id
+        type: integer
+        values: { kind: sequence }
+      - name: zone
+        type: integer
+        values: { kind: weighted, weights: [{ value: 1, weight: 1 }, { value: 2, weight: 1 }] }
+    indexes:
+      - { name: regions_pkey, column: region_id, unique: true }
+  - name: customers
+    rows: 200
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence }
+      - name: region_id
+        type: integer
+        values: { kind: reference, table: regions, column: region_id }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+      - { name: customers_region_id_idx, column: region_id }
+  - name: orders
+    rows: 2000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: reference, table: customers, column: customer_id }
+      - name: status
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 90 }
+            - { value: 2, weight: 8 }
+            - { value: 3, weight: 2 }
+      - name: day
+        type: integer
+        values: { kind: uniform, min: 1, max: 30 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 100 }
+    indexes:
+      # A lookup through the first three finds a customer's orders: in storage
+      # order, by day, and only those of one status.
+      - { name: orders_customer_id_idx, column: customer_id }
+      - { name: orders_customer_id_day_idx, column: customer_id, second: day }
+      - { name: orders_customer_id_status_idx, column: customer_id, second: status }
+      - { name: orders_status_idx, column: status }
+afterAnalyze:
+  # Changes no value, but moves the row to the end of the table, and the pages
+  # that held and now hold it are no longer marked in the visibility map.
+  - UPDATE orders SET amount = amount WHERE order_id = 100
+level:
+  id: zone-1-without-a-return
+  title: Zone 1 without a return
+  story:
+    - A hand-written example of a level with a NOT EXISTS. It is not one of the game's levels.
+    - List the customers in zone 1 who never returned an order, status 2.
+  select:
+    - { table: customers, column: customer_id }
+    - { table: regions, column: region_id }
+  filters:
+    - { table: regions, column: zone, op: '=', value: 1 }
+    - { table: orders, column: status, op: '=', value: 2 }
+  joins:
+    - left: { table: regions, column: region_id }
+      right: { table: customers, column: region_id }
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: notExists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.

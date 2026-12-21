@@ -251,7 +251,11 @@ the other formats.
 what they need, and has no `LIMIT`. It has everything format 3 adds too: every
 index has `covers`, and an index may have two columns.
 [`tests/fixtures/exists-level.json`](../tests/fixtures/exists-level.json) is a
-hand-written example.
+hand-written example, and
+[`authoring/fixtures/exists-level.json`](../authoring/fixtures/exists-level.json)
+and
+[`authoring/fixtures/not-exists-level.json`](../authoring/fixtures/not-exists-level.json)
+are two that the authoring pipeline wrote.
 
 The subquery's table is one of `tables`, with one more field, and its join
 predicates are in `joins` like any other:

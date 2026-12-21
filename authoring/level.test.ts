@@ -366,6 +366,46 @@ describe('writeLevel with an index on two columns', () => {
   });
 });
 
+describe('writeLevel with a subquery', () => {
+  const exists = parseSpec(
+    readFileSync(new URL('fixtures/exists-spec.yaml', import.meta.url), 'utf8'),
+  );
+
+  it('writes a format 4 level that starts from the rows the EXISTS made unique', () => {
+    const level = writeLevel(exists, {
+      ...measured,
+      stats: null,
+      cardinalities: levelFrom(datasetOf(exists)).cardinalities,
+      explain: [
+        {
+          Plan: {
+            'Node Type': 'Hash Join',
+            'Join Type': 'Inner',
+            'Plan Rows': 40,
+            'Total Cost': 12.5,
+            Plans: [
+              scan('customers', 50, 4.5),
+              {
+                'Node Type': 'Aggregate',
+                'Plan Rows': 160,
+                'Total Cost': 7.3,
+                Plans: [scan('orders', 300, 5)],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level.format).toBe(4);
+    expect(level.tables.map(({ subquery }) => subquery)).toEqual([undefined, 'exists']);
+    expect(level.optimizer.plan).toEqual({
+      first: { table: 'orders', access: 'seq' },
+      steps: [{ join: 'hash', scan: { table: 'customers', access: 'seq' } }],
+    });
+  });
+});
+
 describe('statsColumns', () => {
   it("gives each stats column's type and its table's rows", () => {
     expect(statsColumns(example)).toEqual([

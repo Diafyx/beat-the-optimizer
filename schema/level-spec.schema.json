@@ -68,6 +68,20 @@
         },
         "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
         "joins": { "type": "array", "items": { "$ref": "level.schema.json#/$defs/join" } },
+        "subqueries": {
+          "description": "The tables read by an EXISTS or a NOT EXISTS, if the query has any. Their filters and joins go inside it, and the level file is then format 4 (ADR 0008).",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["table", "kind"],
+            "properties": {
+              "table": { "$ref": "#/$defs/name" },
+              "kind": { "enum": ["exists", "notExists"] }
+            }
+          }
+        },
         "orderBy": { "$ref": "level.schema.json#/properties/orderBy" },
         "limit": {
           "description": "The query's LIMIT, if it has one. The level file is then format 2 (ADR 0006).",

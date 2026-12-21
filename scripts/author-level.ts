@@ -30,7 +30,7 @@ import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
 import { levelSql, query, scoring } from '../authoring/query.ts';
 import { applySettingsSql, checkSettings, showSettingsSql } from '../authoring/settings.ts';
-import { hasTwoColumnIndex, parseSpec } from '../authoring/spec.ts';
+import { parseSpec, scoresIndexOnly } from '../authoring/spec.ts';
 import { afterAnalyzeSql, analyzeSql, loadSql } from '../authoring/sql.ts';
 import { statsSql } from '../authoring/stats.ts';
 import { authoringTargets, retry } from './lib/authoring.ts';
@@ -81,14 +81,14 @@ try {
     await pipeline(Readable.from(loadSql(spec, tables)), createWriteStream(join(dir, 'load.sql')));
     writeFileSync(join(dir, 'after-analyze.sql'), afterAnalyzeSql(spec));
     psql(['-f', join(dir, 'load.sql')]);
-    const vacuums = hasTwoColumnIndex(spec);
+    const vacuums = scoresIndexOnly(spec);
     if (vacuums) {
       run(VISIBILITY_EXTENSION);
       // VACUUM doesn't mark a page that a checkpoint is writing, so this waits
       // for a running one and writes the new tables before VACUUM starts.
       run('CHECKPOINT');
     }
-    run(analyzeSql(spec));
+    run(analyzeSql(spec, vacuums));
     if (vacuums) checkMarked(json(unmarkedPagesSql(spec)));
     psql(['-f', join(dir, 'after-analyze.sql')]);
 

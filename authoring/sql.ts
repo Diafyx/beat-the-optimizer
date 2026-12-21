@@ -5,7 +5,7 @@
  * spec runs after that.
  */
 import { at, type TableData } from './generate.ts';
-import { hasTwoColumnIndex, type Dataset, type IndexSpec, type Value } from './spec.ts';
+import type { Dataset, IndexSpec, Value } from './spec.ts';
 
 const HEADER = '-- Generated from a level spec by scripts/generate-data.ts. Do not edit.\n';
 
@@ -78,14 +78,14 @@ export function loadSql(spec: Dataset, tables: readonly TableData[]): Iterable<s
 }
 
 /**
- * Collects every table's statistics. With an index on two columns, `VACUUM`
- * also marks every page as visible to everyone, which is what lets an
- * index-only scan skip the table (ADR 0007, rule 5). The other levels keep the
- * plans and statistics they were authored with. `VACUUM` cannot run in a
- * transaction, so run this as a single statement.
+ * Collects every table's statistics. With `vacuum`, for a level that scores
+ * index-only scans, it also marks every page as visible to everyone, which is
+ * what lets such a scan skip the table (ADR 0007, rule 5). The other levels
+ * keep the plans and statistics they were authored with. `VACUUM` cannot run
+ * in a transaction, so run this as a single statement.
  */
-export const analyzeSql = (spec: Dataset): string =>
-  `${hasTwoColumnIndex(spec) ? 'VACUUM ANALYZE' : 'ANALYZE'} ${spec.tables.map(({ name }) => quote(name)).join(', ')}`;
+export const analyzeSql = (spec: Dataset, vacuum: boolean): string =>
+  `${vacuum ? 'VACUUM ANALYZE' : 'ANALYZE'} ${spec.tables.map(({ name }) => quote(name)).join(', ')}`;
 
 /** `after-analyze.sql`: each statement of the spec, ending in one semicolon. */
 export function afterAnalyzeSql(spec: Dataset): string {

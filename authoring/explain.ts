@@ -3,7 +3,7 @@
  * (docs/level-format.md, Plans), and summarises it for `optimizer.explain`.
  * Anything the plan space cannot express fails with a message naming it.
  */
-import type { ExplainNode, Plan, Scan, Step } from '../src/engine/level.ts';
+import type { ExplainNode, Plan, Scan, Step, Subquery } from '../src/engine/level.ts';
 import { at } from './generate.ts';
 
 /** One node of EXPLAIN (FORMAT JSON) output, with the fields the mapper reads. */
@@ -13,6 +13,7 @@ interface PgNode {
   readonly alias: string | null;
   readonly index: string | null;
   readonly indexCond: string | null;
+  readonly joinType: string;
   readonly rows: number;
   readonly cost: number;
   readonly children: readonly PgNode[];
@@ -27,6 +28,8 @@ interface Part {
   readonly aliases: readonly string[];
   /** The tables read by a Bitmap Heap Scan, which returns rows in storage order. */
   readonly bitmaps: readonly string[];
+  /** Whether the first scan's rows were made unique (ADR 0008, rule 5). */
+  readonly unique: boolean;
 }
 
 /** What the mapper knows about the level. */
@@ -35,12 +38,17 @@ interface Reading {
   readonly limited: boolean;
   /** The indexes the level says cover the query. */
   readonly covering: ReadonlySet<string>;
+  /** The tables that a subquery reads, with its kind. */
+  readonly subqueries: ReadonlyMap<string, Subquery>;
 }
 
 export type Json = Readonly<Record<string, unknown>>;
 
 export const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Where docs/level-spec.md says what to do about a plan the game cannot show. */
+const SEE = 'see "Authoring" in docs/level-spec.md';
 
 function text(node: Json, key: string): string | null {
   const value = node[key];
@@ -60,12 +68,18 @@ function readNode(raw: unknown): PgNode {
   if (!isObject(raw)) throw new Error('An EXPLAIN node is not an object');
   const plans = raw['Plans'] ?? [];
   if (!Array.isArray(plans)) throw new Error('The EXPLAIN field "Plans" is not an array');
+  if (text(raw, 'Parent Relationship') === 'SubPlan') {
+    throw new Error(
+      `PostgreSQL runs a subquery as a filter, a SubPlan, instead of joining its table; ${SEE}`,
+    );
+  }
   return {
     type: required(text(raw, 'Node Type'), 'An EXPLAIN node', 'Node Type'),
     relation: text(raw, 'Relation Name'),
     alias: text(raw, 'Alias'),
     index: text(raw, 'Index Name'),
     indexCond: text(raw, 'Index Cond'),
+    joinType: text(raw, 'Join Type') ?? 'Inner',
     rows: number(raw, 'Plan Rows'),
     cost: number(raw, 'Total Cost'),
     children: plans.map(readNode),
@@ -88,9 +102,6 @@ function inputs(node: PgNode, count: number): readonly PgNode[] {
 
 const single = (node: PgNode): PgNode => at(inputs(node, 1), 0);
 
-/** Where docs/level-spec.md says what to do about a plan the game cannot show. */
-const SEE = 'see "Authoring" in docs/level-spec.md';
-
 /**
  * The outer and inner inputs of a join, as plans so far. Fails if both are
  * joins: PostgreSQL searches bushy plans, and the game's are left-deep.
@@ -105,6 +116,55 @@ function pair(node: PgNode, reading: Reading): [Part, Part] {
     );
   }
   return [outer, inner];
+}
+
+/** The join types of a subquery's join. In a right one, its table is the outer input. */
+const SUBQUERY_JOINS: ReadonlyMap<string, { readonly kind: Subquery; readonly right: boolean }> =
+  new Map([
+    ['Semi', { kind: 'exists', right: false }],
+    ['Right Semi', { kind: 'exists', right: true }],
+    ['Anti', { kind: 'notExists', right: false }],
+    ['Right Anti', { kind: 'notExists', right: true }],
+  ]);
+
+/**
+ * The tables joined so far and the one that `node` joins to them (ADR 0008,
+ * rule 9). A semi-join or an anti-join joins the subquery's table. An inner
+ * join can also start from it, once its rows are unique.
+ */
+function sides(node: PgNode, [outer, inner]: [Part, Part], { subqueries }: Reading): [Part, Part] {
+  const subquery = SUBQUERY_JOINS.get(node.joinType);
+  if (subquery !== undefined) {
+    const [left, right] = subquery.right ? [inner, outer] : [outer, inner];
+    if (right.steps.length > 0 || subqueries.get(right.first.table) !== subquery.kind) {
+      throw new Error(
+        `The ${node.joinType} ${node.type} does not join the table of ${subquery.kind === 'exists' ? 'an EXISTS' : 'a NOT EXISTS'} on its own`,
+      );
+    }
+    return [left, right];
+  }
+  if (node.joinType !== 'Inner') {
+    throw new Error(`${node.type} is a ${node.joinType} join, which the plan space does not have`);
+  }
+  // A hash or merge join is symmetric in the cost model, so the joined side is
+  // the left, and of two tables the one whose rows were made unique.
+  // pair() has checked that one side is a single table.
+  const symmetric = node.type !== 'Nested Loop';
+  const swap = symmetric && (inner.steps.length > 0 || (inner.unique && outer.steps.length === 0));
+  const [left, right] = swap ? [inner, outer] : [outer, inner];
+  if (right.unique) {
+    throw new Error(
+      `PostgreSQL makes the rows of ${right.first.table} unique and joins them to other tables with ${node.type}, but a plan can make rows unique only where it starts; ${SEE}`,
+    );
+  }
+  for (const { first, steps, unique } of [left, right]) {
+    if (steps.length === 0 && !unique && subqueries.has(first.table)) {
+      throw new Error(
+        `PostgreSQL joins ${first.table}, which a subquery reads, with an ordinary ${node.type}: a unique index shows that its rows cannot repeat a value; ${SEE}`,
+      );
+    }
+  }
+  return [left, right];
 }
 
 function unsupported(node: PgNode): never {
@@ -145,11 +205,30 @@ function checkReading(
   }
 }
 
+/** The scan of an EXISTS's table, under the node that makes its rows unique. */
+function madeUnique(node: PgNode, reading: Reading): Part {
+  if (reading.subqueries.size === 0) return unsupported(node);
+  const input = part(single(node), reading);
+  if (input.steps.length > 0 || reading.subqueries.get(input.first.table) !== 'exists') {
+    throw new Error(
+      `${node.type} makes rows unique that are not those of an EXISTS's table, which the plan space does not have`,
+    );
+  }
+  return { ...input, unique: true };
+}
+
 function scan(node: PgNode, { covering }: Reading): Part {
   const table = required(node.relation, node.type, 'Relation Name');
   const aliases = [required(node.alias, node.type, 'Alias')];
   if (node.type === 'Seq Scan') {
-    return { first: { table, access: 'seq' }, cond: null, steps: [], aliases, bitmaps: [] };
+    return {
+      first: { table, access: 'seq' },
+      cond: null,
+      steps: [],
+      aliases,
+      bitmaps: [],
+      unique: false,
+    };
   }
   const bitmap = node.type === 'Bitmap Heap Scan';
   const indexNode = bitmap ? bitmapIndex(node) : node;
@@ -161,6 +240,7 @@ function scan(node: PgNode, { covering }: Reading): Part {
     steps: [],
     aliases,
     bitmaps: bitmap ? [table] : [],
+    unique: false,
   };
 }
 
@@ -196,36 +276,44 @@ function part(node: PgNode, reading: Reading): Part {
     case 'Sort':
     case 'Incremental Sort':
       return part(single(node), reading);
+    // HashAggregate, or Unique over a Sort.
+    case 'Aggregate':
+    case 'Unique':
+      return madeUnique(node, reading);
     case 'Limit':
       throw new Error('A Limit is in the plan space only at the top of the plan');
     case 'Hash Join':
     case 'Merge Join': {
-      const [outer, inner] = pair(node, reading);
-      if (reading.limited && inner.steps.length > 0) {
+      const inputs = pair(node, reading);
+      if (reading.limited && inputs[1].steps.length > 0) {
         throw new Error(
           `The inner input of ${node.type} is a join, but with a LIMIT the outer input must be the join, since it is the one that streams`,
         );
       }
-      // Without a LIMIT both are symmetric in the cost model, so the joined
-      // side is the left. pair() has checked that one side is a single table.
-      const [left, right] = inner.steps.length === 0 ? [outer, inner] : [inner, outer];
+      const [left, right] = sides(node, inputs, reading);
       return append(left, right, {
         join: node.type === 'Hash Join' ? 'hash' : 'merge',
         scan: right.first,
       });
     }
     case 'Nested Loop': {
-      const [outer, inner] = pair(node, reading);
-      if (inner.steps.length > 0) {
+      const inputs = pair(node, reading);
+      if (inputs[1].steps.length > 0) {
         throw new Error(
           `The inner input of Nested Loop is a join, so the plan is not left-deep; ${SEE}`,
         );
       }
-      const { first } = inner;
+      const [left, right] = sides(node, inputs, reading);
+      const { first } = right;
+      if (SUBQUERY_JOINS.has(node.joinType) && right.bitmaps.length > 0) {
+        throw new Error(
+          `PostgreSQL looks for the first match in ${first.table} with a Bitmap Heap Scan, which collects every match before it returns one; ${SEE}`,
+        );
+      }
       return append(
-        outer,
-        inner,
-        first.access === 'index' && references(inner.cond, outer.aliases)
+        left,
+        right,
+        first.access === 'index' && references(right.cond, left.aliases)
           ? { join: 'indexNestedLoop', table: first.table, index: first.index }
           : { join: 'nestedLoop', scan: first },
       );
@@ -248,13 +336,15 @@ const summary = (node: PgNode): ExplainNode => ({
  * PostgreSQL's plan from `output`, the parsed output of
  * `EXPLAIN (FORMAT JSON)`, as a plan in the plan space and an EXPLAIN summary.
  * A query with a LIMIT (`limited`) has a Limit node at the top of its plan.
- * `covering` names the indexes that cover the query, in a level with an index
- * on two columns. `bitmaps` names the tables read by a Bitmap Heap Scan.
+ * `covering` names the indexes that cover the query, in a level that scores
+ * index-only scans, and `subqueries` the tables that a subquery reads.
+ * `bitmaps` names the tables read by a Bitmap Heap Scan.
  */
 export function mapExplain(
   output: unknown,
   limited = false,
   covering: ReadonlySet<string> = new Set(),
+  subqueries: ReadonlyMap<string, Subquery> = new Map(),
 ): { plan: Plan; explain: ExplainNode; bitmaps: readonly string[] } {
   const root: unknown = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
   if (!isObject(root)) throw new Error('EXPLAIN output must be one plan, in FORMAT JSON');
@@ -265,6 +355,7 @@ export function mapExplain(
   const { first, steps, bitmaps } = part(limited ? single(node) : node, {
     limited,
     covering,
+    subqueries,
   });
   return { plan: { first, steps }, explain: summary(node), bitmaps };
 }

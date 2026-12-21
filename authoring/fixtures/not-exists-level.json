@@ -1,0 +1,248 @@
+{
+  "format": 4,
+  "id": "zone-1-without-a-return",
+  "title": "Zone 1 without a return",
+  "story": [
+    "A hand-written example of a level with a NOT EXISTS. It is not one of the game's levels.",
+    "List the customers in zone 1 who never returned an order, status 2."
+  ],
+  "sql": "SELECT customers.customer_id, regions.region_id\nFROM regions\nJOIN customers ON customers.region_id = regions.region_id\nWHERE regions.zone = 1\n  AND NOT EXISTS (\n    SELECT 1 FROM orders\n    WHERE orders.customer_id = customers.customer_id\n      AND orders.status = 2\n  )",
+  "tables": [
+    {
+      "name": "regions",
+      "rows": 10,
+      "filter": "zone = 1",
+      "storedOrder": "region_id",
+      "columns": [
+        { "name": "region_id", "type": "integer", "stats": null },
+        { "name": "zone", "type": "integer", "stats": null }
+      ],
+      "indexes": [{ "name": "regions_pkey", "column": "region_id", "covers": false }]
+    },
+    {
+      "name": "customers",
+      "rows": 200,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "region_id", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "customers_pkey", "column": "customer_id", "covers": false },
+        { "name": "customers_region_id_idx", "column": "region_id", "covers": false }
+      ]
+    },
+    {
+      "name": "orders",
+      "rows": 2000,
+      "subquery": "notExists",
+      "filter": "status = 2",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "status", "type": "integer", "stats": null },
+        { "name": "day", "type": "integer", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_customer_id_idx", "column": "customer_id", "covers": false },
+        {
+          "name": "orders_customer_id_day_idx",
+          "column": "customer_id",
+          "second": { "column": "day", "filters": [null, null] },
+          "covers": false
+        },
+        {
+          "name": "orders_customer_id_status_idx",
+          "column": "customer_id",
+          "second": { "column": "status", "filters": [null, "="] },
+          "covers": true
+        },
+        { "name": "orders_status_idx", "column": "status", "covers": false }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "regions", "column": "region_id" },
+      "right": { "table": "customers", "column": "region_id" }
+    },
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "regions",
+        "filtered": 5,
+        "indexes": [{ "index": "regions_pkey", "matched": 10 }]
+      },
+      {
+        "table": "customers",
+        "filtered": 200,
+        "indexes": [
+          { "index": "customers_pkey", "matched": 200 },
+          { "index": "customers_region_id_idx", "matched": 200 }
+        ]
+      },
+      {
+        "table": "orders",
+        "filtered": 160,
+        "indexes": [
+          { "index": "orders_customer_id_idx", "matched": 2000 },
+          { "index": "orders_customer_id_day_idx", "matched": 2000 },
+          {
+            "index": "orders_customer_id_status_idx",
+            "matched": 160,
+            "visits": 20,
+            "skip": { "entries": 2000, "groups": 200 }
+          },
+          { "index": "orders_status_idx", "matched": 160 }
+        ]
+      }
+    ],
+    "joins": [
+      { "tables": ["regions", "customers"], "rows": 105 },
+      { "tables": ["customers", "orders"], "rows": 90 },
+      { "tables": ["regions", "customers", "orders"], "rows": 47 }
+    ],
+    "lookups": [
+      { "outer": ["regions"], "index": "customers_region_id_idx", "fetched": 105 },
+      { "outer": ["customers"], "index": "regions_pkey", "fetched": 200 },
+      { "outer": ["customers"], "index": "orders_customer_id_idx", "fetched": 1391 },
+      { "outer": ["customers"], "index": "orders_customer_id_day_idx", "fetched": 1344 },
+      {
+        "outer": ["customers"],
+        "index": "orders_customer_id_status_idx",
+        "fetched": 110,
+        "visits": 11
+      },
+      { "outer": ["regions", "customers"], "index": "orders_customer_id_idx", "fetched": 738 },
+      { "outer": ["regions", "customers"], "index": "orders_customer_id_day_idx", "fetched": 736 },
+      {
+        "outer": ["regions", "customers"],
+        "index": "orders_customer_id_status_idx",
+        "fetched": 58,
+        "visits": 6
+      },
+      { "outer": ["customers", "orders"], "index": "regions_pkey", "fetched": 90 }
+    ],
+    "searches": [
+      { "outer": ["customers"], "table": "orders", "compared": 21831 },
+      { "outer": ["regions", "customers"], "table": "orders", "compared": 11454 }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "customers", "access": "seq" },
+      "steps": [
+        { "join": "hash", "scan": { "table": "regions", "access": "seq" } },
+        {
+          "join": "hash",
+          "scan": { "table": "orders", "access": "index", "index": "orders_status_idx" }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 20,
+      "estimatedCost": 28.1,
+      "children": [
+        {
+          "nodeType": "Bitmap Heap Scan",
+          "relation": "orders",
+          "index": null,
+          "estimatedRows": 160,
+          "estimatedCost": 20.52,
+          "children": [
+            {
+              "nodeType": "Bitmap Index Scan",
+              "relation": null,
+              "index": "orders_status_idx",
+              "estimatedRows": 160,
+              "estimatedCost": 5.48,
+              "children": []
+            }
+          ]
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 100,
+          "estimatedCost": 4.94,
+          "children": [
+            {
+              "nodeType": "Hash Join",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 100,
+              "estimatedCost": 4.94,
+              "children": [
+                {
+                  "nodeType": "Seq Scan",
+                  "relation": "customers",
+                  "index": null,
+                  "estimatedRows": 200,
+                  "estimatedCost": 3,
+                  "children": []
+                },
+                {
+                  "nodeType": "Hash",
+                  "relation": null,
+                  "index": null,
+                  "estimatedRows": 5,
+                  "estimatedCost": 1.12,
+                  "children": [
+                    {
+                      "nodeType": "Seq Scan",
+                      "relation": "regions",
+                      "index": null,
+                      "estimatedRows": 5,
+                      "estimatedCost": 1.12,
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 1063,
+    "optimizer": 1472,
+    "bestPlan": {
+      "first": { "table": "regions", "access": "seq" },
+      "steps": [
+        { "join": "hash", "scan": { "table": "customers", "access": "seq" } },
+        { "join": "indexNestedLoop", "table": "orders", "index": "orders_customer_id_status_idx" }
+      ]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}

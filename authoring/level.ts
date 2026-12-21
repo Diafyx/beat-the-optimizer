@@ -3,13 +3,13 @@
  * reported for it. The costs come from the engine, and the level must pass
  * validation.
  */
-import type { Cardinalities, Level } from '../src/engine/level.ts';
+import type { Cardinalities, Level, Subquery } from '../src/engine/level.ts';
 import { planCost } from '../src/engine/cost.ts';
 import { bestPlan } from '../src/engine/plans.ts';
 import { validateLevel } from '../src/engine/validate.ts';
 import { mapExplain } from './explain.ts';
 import { at } from './generate.ts';
-import { levelIndexes, levelSql, tableFilter } from './query.ts';
+import { levelIndexes, levelSql, subqueryField, tableFilter } from './query.ts';
 import { checkSettings } from './settings.ts';
 import { hasTwoColumnIndex, type Spec } from './spec.ts';
 import { mapStats, type StatsColumn } from './stats.ts';
@@ -49,6 +49,16 @@ export function statsColumns({ tables, level }: Spec): StatsColumn[] {
   );
 }
 
+/** The lowest level format that has every part of the query (docs/level-format.md). */
+const formatOf = (spec: Spec): Level['format'] =>
+  spec.level.subqueries !== undefined
+    ? 4
+    : hasTwoColumnIndex(spec)
+      ? 3
+      : spec.level.limit !== undefined
+        ? 2
+        : 1;
+
 /** The level file for `spec`. Throws if PostgreSQL's settings or the level are wrong. */
 export function writeLevel(spec: Spec, measured: Measured): Level {
   const { level } = spec;
@@ -64,9 +74,10 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
         .filter(({ covers }) => covers === true)
         .map(({ name }) => name),
     ),
+    new Map<string, Subquery>((level.subqueries ?? []).map(({ table, kind }) => [table, kind])),
   );
   const withoutCosts: Level = {
-    format: hasTwoColumnIndex(spec) ? 3 : level.limit === undefined ? 1 : 2,
+    format: formatOf(spec),
     id: level.id,
     title: level.title,
     story: level.story,
@@ -74,6 +85,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
     tables: spec.tables.map(({ name, rows, order, columns }, t) => ({
       name,
       rows,
+      ...subqueryField(spec, name),
       filter: tableFilter(spec, name),
       storedOrder: order === 'shuffled' ? null : order,
       columns: columns.map((column) => {

@@ -2,50 +2,90 @@
  * A level's query, built from the parts in its spec's `level` section, so the
  * SQL that PostgreSQL plans is the SQL the level shows. The spec must be valid.
  */
-import type { Cardinalities, ColumnRef, FilterKind, Index, Scoring } from '../src/engine/level.ts';
+import type {
+  Cardinalities,
+  ColumnRef,
+  FilterKind,
+  Index,
+  Scoring,
+  Subquery,
+} from '../src/engine/level.ts';
 import { condition, type Query } from './counts.ts';
 import { at } from './generate.ts';
-import { hasTwoColumnIndex, type Spec, type TableSpec } from './spec.ts';
+import { scoresIndexOnly, subqueryOf, type Spec, type TableSpec } from './spec.ts';
 
 /** Names are not quoted, so the SQL reads as written; see docs/level-spec.md. */
 const ref = ({ table, column }: ColumnRef): string => `${table}.${column}`;
 
+/** The join predicates of `table`, with `other` or with any table, each written with `table` first. */
+const joinsOf = ({ level }: Spec, table: string, other?: string): string[] =>
+  level.joins.flatMap(({ left, right }) => {
+    const [mine, theirs] = left.table === table ? [left, right] : [right, left];
+    return mine.table === table && (other === undefined || theirs.table === other)
+      ? [`${ref(mine)} = ${ref(theirs)}`]
+      : [];
+  });
+
 /**
  * FROM the first table, then JOIN each table that a join predicate links to
  * the tables before it, ON every predicate between the two. The joins form a
- * tree, so this reaches every table.
+ * tree with each subquery's table at its edge, so this reaches every table
+ * outside the subqueries.
  */
-function from({ tables, level }: Spec): string[] {
-  const joined = [at(tables, 0).name];
+function from(spec: Spec): string[] {
+  const { level } = spec;
+  const outside = spec.tables.filter(({ name }) => subqueryOf(level, name) === undefined);
+  const joined = [at(outside, 0).name];
   const lines = [`FROM ${at(joined, 0)}`];
-  /** The predicates between `table` and `other`, each written with `other` first. */
-  const on = (table: string, other: string): string[] =>
-    level.joins.flatMap(({ left, right }) => {
-      const [mine, theirs] = left.table === table ? [left, right] : [right, left];
-      return mine.table === table && theirs.table === other
-        ? [`${ref(theirs)} = ${ref(mine)}`]
-        : [];
-    });
   for (const table of joined) {
     for (const { left, right } of level.joins) {
       const other = left.table === table ? right : right.table === table ? left : null;
-      if (other !== null && !joined.includes(other.table)) {
+      if (
+        other !== null &&
+        !joined.includes(other.table) &&
+        subqueryOf(level, other.table) === undefined
+      ) {
         joined.push(other.table);
-        lines.push(`JOIN ${other.table} ON ${on(table, other.table).join(' AND ')}`);
+        lines.push(`JOIN ${other.table} ON ${joinsOf(spec, other.table, table).join(' AND ')}`);
       }
     }
   }
   return lines;
 }
 
+/** `conditions` as a WHERE clause. Each is one line or more, and AND indents all of them. */
+const whereLines = (conditions: readonly (readonly string[])[]): string[] =>
+  conditions.flatMap((lines, i) =>
+    lines.map((line, n) => {
+      if (i === 0) return n === 0 ? `WHERE ${line}` : line;
+      return n === 0 ? `  AND ${line}` : `  ${line}`;
+    }),
+  );
+
 /** The level's `sql`: its query, one clause per line. */
 export function levelSql(spec: Spec): string {
-  const { select, filters, orderBy, limit } = spec.level;
-  const where = filters.map((filter) => condition(ref(filter), filter));
+  const { select, subqueries = [], orderBy, limit } = spec.level;
+  const filters = (inside: string | undefined): string[][] =>
+    spec.level.filters
+      .filter(({ table }) =>
+        inside === undefined ? subqueryOf(spec.level, table) === undefined : table === inside,
+      )
+      .map((filter) => [condition(ref(filter), filter)]);
+  const where = [
+    ...filters(undefined),
+    ...subqueries.map(({ table, kind }) => [
+      `${kind === 'exists' ? 'EXISTS' : 'NOT EXISTS'} (`,
+      `  SELECT 1 FROM ${table}`,
+      ...whereLines([...joinsOf(spec, table).map((join) => [join]), ...filters(table)]).map(
+        (line) => `  ${line}`,
+      ),
+      ')',
+    ]),
+  ];
   return [
     `SELECT ${select.map(ref).join(', ')}`,
     ...from(spec),
-    ...where.map((line, i) => (i === 0 ? `WHERE ${line}` : `  AND ${line}`)),
+    ...whereLines(where),
     ...(orderBy === null ? [] : [`ORDER BY ${ref(orderBy)}`]),
     ...(limit === undefined ? [] : [`LIMIT ${String(limit)}`]),
   ].join('\n');
@@ -78,11 +118,12 @@ function filterKind(spec: Spec, table: string, column: string): FilterKind | nul
 
 /**
  * A table's indexes as the level file has them. If some index of the level has
- * two columns, each one also says whether it covers the query: whether it has
- * every column of its table that the query uses (ADR 0007, rule 5).
+ * two columns, or the query has a subquery, each one also says whether it
+ * covers the query: whether it has every column of its table that the query
+ * uses (ADR 0007, rule 5, and ADR 0008, rule 6).
  */
 export function levelIndexes(spec: Spec, { name: table, indexes }: TableSpec): Index[] {
-  if (!hasTwoColumnIndex(spec)) return indexes.map(({ name, column }) => ({ name, column }));
+  if (!scoresIndexOnly(spec)) return indexes.map(({ name, column }) => ({ name, column }));
   const { select, filters, joins, orderBy } = spec.level;
   const used = [
     ...select,
@@ -105,11 +146,18 @@ export function levelIndexes(spec: Spec, { name: table, indexes }: TableSpec): I
   }));
 }
 
-/** The tables, filters and join predicates that `measure` counts. */
+/** The `subquery` field of `table`: there only if a subquery reads it. */
+export function subqueryField(spec: Spec, table: string): { readonly subquery?: Subquery } {
+  const subquery = subqueryOf(spec.level, table);
+  return subquery === undefined ? {} : { subquery };
+}
+
+/** The tables, filters, join predicates and subqueries that `measure` counts. */
 export function query(spec: Spec): Query {
   return {
     tables: spec.tables.map((table) => ({
       name: table.name,
+      ...subqueryField(spec, table.name),
       filters: spec.level.filters.filter((filter) => filter.table === table.name),
       indexes: levelIndexes(spec, table),
     })),
@@ -124,6 +172,7 @@ export function scoring(spec: Spec, cardinalities: Cardinalities): Scoring {
     tables: spec.tables.map((table) => ({
       name: table.name,
       rows: table.rows,
+      ...subqueryField(spec, table.name),
       storedOrder: table.order === 'shuffled' ? null : table.order,
       indexes: levelIndexes(spec, table),
     })),

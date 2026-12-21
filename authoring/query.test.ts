@@ -311,3 +311,81 @@ describe('scoring', () => {
     ).toBe(3);
   });
 });
+
+describe('a query with subqueries', () => {
+  const read = (name: string): Spec =>
+    parseSpec(readFileSync(new URL(`fixtures/${name}-spec.yaml`, import.meta.url), 'utf8'));
+  const [exists, notExists] = [read('exists'), read('not-exists')];
+
+  it('puts the join and the filters of each subquery inside it, after the other filters', () => {
+    expect(levelSql(exists)).toBe(
+      [
+        'SELECT customers.customer_id',
+        'FROM customers',
+        'WHERE customers.tier = 2',
+        '  AND EXISTS (',
+        '    SELECT 1 FROM orders',
+        '    WHERE orders.customer_id = customers.customer_id',
+        '  )',
+        'ORDER BY customers.customer_id',
+      ].join('\n'),
+    );
+    expect(levelSql(notExists)).toBe(
+      [
+        'SELECT customers.customer_id, regions.region_id',
+        'FROM regions',
+        'JOIN customers ON customers.region_id = regions.region_id',
+        'WHERE regions.zone = 1',
+        '  AND NOT EXISTS (',
+        '    SELECT 1 FROM orders',
+        '    WHERE orders.customer_id = customers.customer_id',
+        '      AND orders.status = 2',
+        '  )',
+      ].join('\n'),
+    );
+  });
+
+  it('starts FROM the first table outside the subqueries, and WHERE with the first of them', () => {
+    const spec: Spec = {
+      ...exists,
+      tables: [...exists.tables].reverse(),
+      level: {
+        ...exists.level,
+        filters: [],
+        joins: [
+          ...exists.level.joins,
+          {
+            left: { table: 'customers', column: 'tier' },
+            right: { table: 'orders', column: 'status' },
+          },
+        ],
+        orderBy: null,
+      },
+    };
+    expect(levelSql(spec)).toBe(
+      [
+        'SELECT customers.customer_id',
+        'FROM customers',
+        'WHERE EXISTS (',
+        '  SELECT 1 FROM orders',
+        '  WHERE orders.customer_id = customers.customer_id',
+        '    AND orders.status = customers.tier',
+        ')',
+      ].join('\n'),
+    );
+  });
+
+  it('says which indexes cover the query, with one column each', () => {
+    expect(exists.tables.map((table) => levelIndexes(exists, table))).toEqual([
+      [{ name: 'customers_pkey', column: 'customer_id', covers: false }],
+      [{ name: 'orders_customer_id_idx', column: 'customer_id', covers: true }],
+    ]);
+  });
+
+  it('tells measure and the cost model which table a subquery reads', () => {
+    const subqueries = [undefined, undefined, 'notExists'];
+    const counts = { scans: [], joins: [], lookups: [] };
+    expect(query(notExists).tables.map(({ subquery }) => subquery)).toEqual(subqueries);
+    expect(scoring(notExists, counts).tables.map(({ subquery }) => subquery)).toEqual(subqueries);
+  });
+});
