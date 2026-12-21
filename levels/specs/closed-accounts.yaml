@@ -1,0 +1,76 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1051
+tables:
+  - name: campaigns
+    rows: 2000
+    order: campaign_id
+    columns:
+      - name: campaign_id
+        type: integer
+        values: { kind: sequence }
+      - name: code
+        type: text
+        values: { kind: label, prefix: 'promo-' }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'Campaign ' }
+    indexes:
+      - { name: campaigns_pkey, column: campaign_id, unique: true }
+  # Accounts 1 to 5,000 were closed and deleted, so the customers are 5,001 to
+  # 105,000.
+  - name: customers
+    rows: 100000
+    order: customer_id
+    columns:
+      - name: customer_id
+        type: integer
+        values: { kind: sequence, start: 5001 }
+      - name: signup_code
+        type: text
+        values: { kind: reference, table: campaigns, column: code }
+    indexes:
+      - { name: customers_pkey, column: customer_id, unique: true }
+  # The orders belong to accounts 1 to 101,000, about six each: the closed
+  # accounts have orders, and the newest 4,000 customers have none. So orders
+  # has at least as many different customer_id values as customers, though
+  # about 4,250 customers never ordered.
+  - name: orders
+    rows: 600000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: customer_id
+        type: integer
+        values: { kind: uniform, min: 1, max: 101000 }
+      - name: amount
+        type: integer
+        values: { kind: uniform, min: 1, max: 500 }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_customer_id_idx, column: customer_id }
+afterAnalyze: []
+level:
+  id: closed-accounts
+  title: Closed accounts
+  story:
+    - 'Marketing wants every customer who has never ordered, with the campaign they signed up through.'
+    - 'Customer numbers are given out in order. The 5,000 oldest accounts were closed and deleted, but their orders are kept for the books. The newest 4,000 customers signed up after the last order.'
+    - 'There are 100,000 customers, stored in customer_id order, 600,000 orders in no particular order and 2,000 campaigns. Each customer keeps the code of their campaign, and no index has it.'
+  select:
+    - { table: customers, column: customer_id }
+    - { table: campaigns, column: name }
+  filters: []
+  joins:
+    - left: { table: campaigns, column: code }
+      right: { table: customers, column: signup_code }
+    - left: { table: customers, column: customer_id }
+      right: { table: orders, column: customer_id }
+  subqueries:
+    - { table: orders, kind: notExists }
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.
