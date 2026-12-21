@@ -90,6 +90,44 @@ describe('renderLevel', () => {
     expect(text(view)).toContain('The result is sorted by authors.author_id, ascending.');
   });
 
+  describe('with a subquery (ADR 0008)', () => {
+    const read = (name: string): Level =>
+      JSON.parse(readFileSync(`authoring/fixtures/${name}-level.json`, 'utf8')) as Level;
+    const joins = (level: Level): string[] =>
+      [...renderLevel(level).querySelectorAll<HTMLElement>('details:nth-of-type(3) li')].map(text);
+    const table = (level: Level, name: string): string =>
+      text(
+        must(renderLevel(level).querySelector<HTMLElement>(`[aria-labelledby="table-${name}"]`)),
+      );
+
+    it('says which table only the subquery reads', () => {
+      const level = read('exists');
+      expect(table(level, 'orders')).toContain(
+        '300 rows, in no particular order.Read only in the EXISTS.',
+      );
+      expect(table(level, 'customers')).not.toContain('Read only');
+      expect(table(read('not-exists'), 'orders')).toContain('Read only in the NOT EXISTS.');
+    });
+
+    it('says which rows a join into the subquery keeps', () => {
+      expect(joins(read('exists'))).toEqual([
+        'customers.customer_id = orders.customer_id, in the EXISTS: each row of customers with a match is kept once.',
+      ]);
+      expect(joins(read('not-exists'))).toEqual([
+        'regions.region_id = customers.region_id',
+        'customers.customer_id = orders.customer_id, in the NOT EXISTS: each row of customers with no match is kept.',
+      ]);
+    });
+
+    it('finds the subquery on either side of a join', () => {
+      const level = read('exists');
+      const swapped = level.joins.map(({ left, right }) => ({ left: right, right: left }));
+      expect(joins({ ...level, joins: swapped })).toEqual([
+        'orders.customer_id = customers.customer_id, in the EXISTS: each row of customers with a match is kept once.',
+      ]);
+    });
+  });
+
   it('shows a lone table without joins, order or locks', () => {
     const [authors] = example.tables;
     const view = renderLevel({

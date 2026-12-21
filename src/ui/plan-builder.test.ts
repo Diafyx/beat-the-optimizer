@@ -323,3 +323,121 @@ describe('renderPlanBuilder with a LIMIT (ADR 0006)', () => {
     );
   });
 });
+
+describe('renderPlanBuilder with a subquery (ADR 0008)', () => {
+  const read = (name: string): Level =>
+    JSON.parse(readFileSync(`authoring/fixtures/${name}-level.json`, 'utf8')) as Level;
+  const exists = read('exists');
+  const notExists = read('not-exists');
+  const answers = (builder: HTMLElement): string[] => buttons(builder, '.answer').map(text);
+  const play = (level: Level, ...what: string[]): HTMLElement => {
+    const builder = renderPlanBuilder(level);
+    for (const answer of what) tap(builder, answer);
+    return builder;
+  };
+
+  it('says which table the subquery reads', () => {
+    expect(answers(renderPlanBuilder(exists))).toEqual([
+      'customers 200 rows',
+      'orders 300 rows, in the EXISTS',
+    ]);
+    // A plan cannot start from the table of a NOT EXISTS (ADR 0008, rule 5).
+    expect(answers(renderPlanBuilder(notExists))).toEqual([
+      'regions 10 rows',
+      'customers 200 rows',
+    ]);
+    expect(answers(play(notExists, 'customers', 'Read every row'))).toEqual([
+      'regions 10 rows',
+      'orders 2,000 rows, in the NOT EXISTS',
+    ]);
+  });
+
+  it('asks how to look for a match, and says which joins stop at the first match', () => {
+    const builder = play(exists, 'customers', 'Read every row');
+    expect(text(builder.querySelector('h3'))).toBe('How do you look for a match in orders?');
+    expect(answers(builder)).toEqual([
+      'Match them in one pass Hash semi-join',
+      'Compare pairs until the first match Nested loop semi-join',
+      'Sort both sides and zip them Merge semi-join',
+      'Look each one up by customer_id, staying in the index, until the first match Index nested loop semi-join, index-only, through orders_customer_id_idx',
+    ]);
+  });
+
+  it('names an anti-join for a NOT EXISTS', () => {
+    const builder = play(
+      notExists,
+      'regions',
+      'Read every row',
+      'Match them in one pass',
+      'Read every row',
+    );
+    expect(text(builder.querySelector('h3'))).toBe('How do you look for a match in orders?');
+    expect(answers(builder).slice(0, 3)).toEqual([
+      'Match them in one pass Hash anti-join',
+      'Compare pairs until the first match Nested loop anti-join',
+      'Sort both sides and zip them Merge anti-join',
+    ]);
+  });
+
+  it('lists on the review which rows each join into a subquery keeps', () => {
+    expect(
+      summary(
+        play(
+          exists,
+          'customers',
+          'Read every row',
+          'Compare pairs until the first match',
+          'Read every row',
+        ),
+      ),
+    ).toEqual([
+      'Read every row of customers Seq scan',
+      'Keep rows with a match in orders: compare pairs until the first match Nested loop semi-join',
+      'Read every row of orders Seq scan',
+    ]);
+    expect(
+      summary(
+        play(
+          notExists,
+          'regions',
+          'Read every row',
+          'Match them in one pass',
+          'Read every row',
+          'Look each one up by customer_id, then status, staying in the index, until the first match',
+        ),
+      ),
+    ).toEqual([
+      'Read every row of regions Seq scan',
+      'Join customers: match them in one pass Hash join',
+      'Read every row of customers Seq scan',
+      'Keep rows with no match in orders: look each one up by customer_id, then status, staying in the index, until the first match Index nested loop anti-join, index-only, through orders_customer_id_status_idx',
+    ]);
+  });
+
+  it('keeps one row for each join value when the plan starts from the EXISTS', () => {
+    expect(
+      summary(play(exists, 'orders', 'Read every row', 'Look each one up by customer_id')),
+    ).toEqual([
+      'Read every row of orders Seq scan',
+      'Keep one row of orders for each customer_id Unique',
+      'Join customers: look each one up by customer_id Index nested loop through customers_pkey',
+    ]);
+  });
+
+  it('names each column the rows are made unique on', () => {
+    // The example joins customers.customer_id to orders.customer_id.
+    const twoColumns: Level = {
+      ...exists,
+      joins: [
+        ...exists.joins,
+        {
+          left: { table: 'orders', column: 'day' },
+          right: { table: 'customers', column: 'tier' },
+        },
+      ],
+    };
+    const builder = play(twoColumns, 'orders', 'Read every row', 'Match them in one pass');
+    tap(builder, 'Read every row');
+    expect(summary(builder)[1]).toBe('Keep one row of orders for each customer_id and day Unique');
+  });
+});

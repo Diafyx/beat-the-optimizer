@@ -14,24 +14,39 @@ import {
   type Plan,
   type Scan,
   type Step,
+  type Subquery,
 } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount } from './format.ts';
 import { columnsInOrder, findIndex, scanName } from './index-words.ts';
 import { candidates, choices, type Question } from './plan-choices.ts';
+import { KEYWORDS, joinName, subqueryOf } from './subquery-words.ts';
 
 const code = (text: string): HTMLElement => el('code', {}, text);
 
 type ScanJoin = 'hash' | 'nestedLoop' | 'merge';
 
-/** Each join method in plain words, then its database name. */
-const METHODS: Readonly<Record<ScanJoin, readonly [string, string]>> = {
-  hash: ['Match them in one pass', 'Hash join'],
-  merge: ['Sort both sides and zip them', 'Merge join'],
-  nestedLoop: ['Compare every pair', 'Nested loop'],
+/** Each join method in plain words. */
+const METHODS: Readonly<Record<ScanJoin, string>> = {
+  hash: 'Match them in one pass',
+  merge: 'Sort both sides and zip them',
+  nestedLoop: 'Compare every pair',
 };
 
-function title({ kind, table, step }: Question): Child[] {
+/**
+ * A join method in plain words. Into the table of a subquery, a nested loop
+ * stops at the first match (ADR 0008, rule 3).
+ */
+const methodWords = (method: ScanJoin, subquery: Subquery | undefined): string =>
+  method === 'nestedLoop' && subquery !== undefined
+    ? 'Compare pairs until the first match'
+    : METHODS[method];
+
+/** After "look each one up": into the table of a subquery, it stops at the first match. */
+const untilFirstMatch = (subquery: Subquery | undefined): string[] =>
+  subquery === undefined ? [] : [', until the first match'];
+
+function title(level: Level, { kind, table, step }: Question): Child[] {
   switch (kind) {
     case 'start':
       return ['Which table do you start with?'];
@@ -40,7 +55,9 @@ function title({ kind, table, step }: Question): Child[] {
     case 'access':
       return ['How do you read ', code(table), '?'];
     case 'method':
-      return ['How do you join ', code(table), '?'];
+      return subqueryOf(level, table) === undefined
+        ? ['How do you join ', code(table), '?']
+        : ['How do you look for a match in ', code(table), '?'];
   }
 }
 
@@ -88,8 +105,8 @@ const lookup = (index: Index): Child[] =>
     ? []
     : [' by ', ...columnsInOrder(index), ...(index.covers ? [', staying in the index'] : [])];
 
-const lookupTerm = (index: Index): Child[] => [
-  `Index nested loop${index.covers === true ? ', index-only,' : ''} through `,
+const lookupTerm = (index: Index, subquery: Subquery | undefined): Child[] => [
+  `${joinName('indexNestedLoop', subquery)}${index.covers === true ? ', index-only,' : ''} through `,
   code(index.name),
 ];
 
@@ -101,10 +118,17 @@ const reading = (level: Level, scan: Scan): Child[] =>
 
 const rows = (n: number): string => `${formatCount(n)} ${n === 1 ? 'row' : 'rows'}`;
 
+/** A table's rows, and the subquery that reads it, such as `300 rows, in the EXISTS`. */
+function tableSize(level: Level, name: string): string {
+  const subquery = subqueryOf(level, name);
+  const size = rows(level.tables.find((table) => table.name === name)?.rows ?? 0);
+  return subquery === undefined ? size : `${size}, in the ${KEYWORDS[subquery]}`;
+}
+
 function answer(
   level: Level,
   guesses: ReadonlyMap<string, number>,
-  { kind }: Question,
+  { kind, table }: Question,
   value: string,
 ): Child[] {
   if (kind === 'start' || kind === 'next') {
@@ -112,11 +136,7 @@ function answer(
     return [
       el('span', { class: 'what' }, code(value)),
       ' ',
-      el(
-        'span',
-        { class: 'term' },
-        rows(level.tables.find(({ name }) => name === value)?.rows ?? 0),
-      ),
+      el('span', { class: 'term' }, tableSize(level, value)),
       ...(guess === undefined
         ? []
         : [' ', el('span', { class: 'guess' }, `The Optimizer guesses ${rows(guess)} match`)]),
@@ -125,35 +145,96 @@ function answer(
   const [prefix, index = ''] = value.split(':');
   if (prefix === 'seq') return line(['Read every row'], ['Seq scan']);
   if (prefix === 'index') return indexReading(findIndex(level, index));
+  const subquery = subqueryOf(level, table);
   if (prefix === 'indexNestedLoop') {
     const through = findIndex(level, index);
-    return line(['Look each one up', ...lookup(through)], lookupTerm(through));
+    return line(
+      ['Look each one up', ...lookup(through), ...untilFirstMatch(subquery)],
+      lookupTerm(through, subquery),
+    );
   }
-  const [what, term] = METHODS[value as ScanJoin];
-  return line([what], [term]);
+  const method = value as ScanJoin;
+  return line([methodWords(method, subquery)], [joinName(method, subquery)]);
+}
+
+/** How a join step begins in the review: which table, and for a subquery, which rows it keeps. */
+function joinLead(table: string, subquery: Subquery | undefined): Child[] {
+  switch (subquery) {
+    case undefined:
+      return ['Join ', code(table)];
+    case 'exists':
+      return ['Keep rows with a match in ', code(table)];
+    case 'notExists':
+      return ['Keep rows with no match in ', code(table)];
+  }
 }
 
 /** A join step of the plan, as one or two lines. */
 const joining = (level: Level, step: Step): HTMLElement[] => {
   if (step.join === 'indexNestedLoop') {
     const through = findIndex(level, step.index);
+    const subquery = subqueryOf(level, step.table);
     return [
       el(
         'li',
         {},
         ...line(
-          ['Join ', code(step.table), ': look each one up', ...lookup(through)],
-          lookupTerm(through),
+          [
+            ...joinLead(step.table, subquery),
+            ': look each one up',
+            ...lookup(through),
+            ...untilFirstMatch(subquery),
+          ],
+          lookupTerm(through, subquery),
         ),
       ),
     ];
   }
-  const [what, term] = METHODS[step.join];
+  const subquery = subqueryOf(level, step.scan.table);
+  const what = methodWords(step.join, subquery).toLowerCase();
   return [
-    el('li', {}, ...line(['Join ', code(step.scan.table), `: ${what.toLowerCase()}`], [term])),
+    el(
+      'li',
+      {},
+      ...line(
+        [...joinLead(step.scan.table, subquery), `: ${what}`],
+        [joinName(step.join, subquery)],
+      ),
+    ),
     el('li', {}, ...reading(level, step.scan)),
   ];
 };
+
+/**
+ * A plan that starts from the table of an EXISTS first keeps one of its rows
+ * for each value of its join columns (ADR 0008, rule 5).
+ */
+function unique(level: Level, table: string): HTMLElement[] {
+  if (subqueryOf(level, table) !== 'exists') return [];
+  const columns = [
+    ...new Set(
+      level.joins
+        .flatMap(({ left, right }) => [left, right])
+        .filter((ref) => ref.table === table)
+        .map(({ column }) => column),
+    ),
+  ];
+  return [
+    el(
+      'li',
+      {},
+      ...line(
+        [
+          'Keep one row of ',
+          code(table),
+          ' for each ',
+          ...columns.flatMap((column, i) => [...(i === 0 ? [] : [' and ']), code(column)]),
+        ],
+        ['Unique'],
+      ),
+    ),
+  ];
+}
 
 /**
  * Whether the plan can stop at the query's LIMIT, from the shape of the plan
@@ -210,7 +291,7 @@ export function renderPlanBuilder(
     controls.hidden = question === undefined;
     if (question !== undefined) {
       step.textContent = `Question ${String(position + 1)}`;
-      heading.replaceChildren(...title(question));
+      heading.replaceChildren(...title(level, question));
       body.replaceChildren(
         el(
           'div',
@@ -254,6 +335,7 @@ export function renderPlanBuilder(
           'ol',
           { class: 'summary' },
           el('li', {}, ...reading(level, plan.first)),
+          ...unique(level, plan.first.table),
           ...plan.steps.flatMap((s) => joining(level, s)),
         ),
         ...(level.limit === undefined ? [] : [stopping(level, plan, level.limit)]),
