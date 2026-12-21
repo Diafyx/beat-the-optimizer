@@ -69,4 +69,6 @@ level:
   locks: []
   stats: []
   explanation:
-    - Written after the first authoring run, from what PostgreSQL estimated.
+    - 'PostgreSQL started inside the subquery. It read the 2,986 wholesale orders from orders_channel_customer_id_idx, 2,986, and made them unique by customer, 2,986. Then it hashed them with all 20,000 customers, read in full, 20,000 + 20,060, and returned 60 rows: the plan costs 46,092.'
+    - 'It knew how many wholesale orders there are, but not whose they are. It expected them to come from 2,778 different customers, as if each order had picked its customer at random. For 2,778 customers, reading the table once looked cheaper than looking each one up. They came from the 60 resellers.'
+    - "Make the orders unique as PostgreSQL did, then look up the 60 customers through customers_pkey, 4 × (60 + 60) = 480: the plan costs 6,512. PostgreSQL's statistics describe each column on its own, so they can't show that 2,986 rows share 60 customers."

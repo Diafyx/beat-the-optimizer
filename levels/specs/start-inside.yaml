@@ -58,4 +58,6 @@ level:
   locks: []
   stats: []
   explanation:
-    - Written after the first authoring run, from what PostgreSQL estimated.
+    - 'PostgreSQL found the 500 chargebacks in orders_status_customer_id_idx, 500, and hashed them with all 100,000 customers, read in full: 100,000 + 100,500, and 500 for the rows it returned. The plan costs 201,500.'
+    - 'It knew there were 500. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 157 customers. So reading every customer looked cheaper than 500 jumps into customers_pkey.'
+    - 'Start inside the subquery instead. Read the 500 chargebacks, 500, and make them unique by customer, 500, so that a customer with two chargebacks counts once. Then look up those 500 customers through customers_pkey, 4 × (500 + 500) = 4,000: the plan costs 5,500. With EXISTS, a plan can start from the subquery once it makes the rows unique, and few rows there mean few lookups.'

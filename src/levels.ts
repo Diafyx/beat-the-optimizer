@@ -63,6 +63,10 @@ export const LEVEL_IDS = [
   'wrong-way-round',
   'too-many-to-skip',
   'not-only-the-index',
+  'one-is-enough',
+  'start-inside',
+  'sixty-resellers',
+  'closed-accounts',
 ] as const;
 
 export type LevelLoader = () => Promise<Level>;

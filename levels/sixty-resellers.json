@@ -1,0 +1,159 @@
+{
+  "format": 4,
+  "id": "sixty-resellers",
+  "title": "Sixty resellers",
+  "story": [
+    "Sales wants every customer who has placed a wholesale order.",
+    "There are 20,000 customers, stored in customer_id order, and a million orders in no particular order. Only the 60 resellers among the customers can order wholesale, and every order they place is wholesale."
+  ],
+  "sql": "SELECT customers.customer_id, customers.name\nFROM customers\nWHERE EXISTS (\n  SELECT 1 FROM orders\n  WHERE orders.customer_id = customers.customer_id\n    AND orders.channel = 'wholesale'\n)",
+  "tables": [
+    {
+      "name": "customers",
+      "rows": 20000,
+      "filter": null,
+      "storedOrder": "customer_id",
+      "columns": [
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "name", "type": "text", "stats": null },
+        { "name": "kind", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "customers_pkey", "column": "customer_id", "covers": false }]
+    },
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "subquery": "exists",
+      "filter": "channel = 'wholesale'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "customer_id", "type": "integer", "stats": null },
+        { "name": "channel", "type": "text", "stats": null },
+        { "name": "amount", "type": "integer", "stats": null }
+      ],
+      "indexes": [
+        { "name": "orders_pkey", "column": "order_id", "covers": false },
+        {
+          "name": "orders_channel_customer_id_idx",
+          "column": "channel",
+          "second": { "column": "customer_id", "filters": ["=", null] },
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "customers", "column": "customer_id" },
+      "right": { "table": "orders", "column": "customer_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "customers",
+        "filtered": 20000,
+        "indexes": [{ "index": "customers_pkey", "matched": 20000 }]
+      },
+      {
+        "table": "orders",
+        "filtered": 2986,
+        "unique": 60,
+        "indexes": [
+          { "index": "orders_pkey", "matched": 1000000 },
+          { "index": "orders_channel_customer_id_idx", "matched": 2986, "visits": 0 }
+        ]
+      }
+    ],
+    "joins": [{ "tables": ["customers", "orders"], "rows": 60 }],
+    "lookups": [
+      {
+        "outer": ["customers"],
+        "index": "orders_channel_customer_id_idx",
+        "fetched": 60,
+        "visits": 0
+      },
+      { "outer": ["orders"], "index": "customers_pkey", "fetched": 60 }
+    ],
+    "searches": [{ "outer": ["customers"], "table": "orders", "compared": 59544292 }]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_channel_customer_id_idx" },
+      "steps": [{ "join": "hash", "scan": { "table": "customers", "access": "seq" } }]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 2986,
+      "estimatedCost": 571.37,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "customers",
+          "index": null,
+          "estimatedRows": 20000,
+          "estimatedCost": 347,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 2778,
+          "estimatedCost": 103.92,
+          "children": [
+            {
+              "nodeType": "Aggregate",
+              "relation": null,
+              "index": null,
+              "estimatedRows": 2778,
+              "estimatedCost": 103.92,
+              "children": [
+                {
+                  "nodeType": "Index Only Scan",
+                  "relation": "orders",
+                  "index": "orders_channel_customer_id_idx",
+                  "estimatedRows": 2986,
+                  "estimatedCost": 68.68,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 6512,
+    "optimizer": 46092,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_channel_customer_id_idx" },
+      "steps": [{ "join": "indexNestedLoop", "table": "customers", "index": "customers_pkey" }]
+    }
+  },
+  "explanation": [
+    "PostgreSQL started inside the subquery. It read the 2,986 wholesale orders from orders_channel_customer_id_idx, 2,986, and made them unique by customer, 2,986. Then it hashed them with all 20,000 customers, read in full, 20,000 + 20,060, and returned 60 rows: the plan costs 46,092.",
+    "It knew how many wholesale orders there are, but not whose they are. It expected them to come from 2,778 different customers, as if each order had picked its customer at random. For 2,778 customers, reading the table once looked cheaper than looking each one up. They came from the 60 resellers.",
+    "Make the orders unique as PostgreSQL did, then look up the 60 customers through customers_pkey, 4 × (60 + 60) = 480: the plan costs 6,512. PostgreSQL's statistics describe each column on its own, so they can't show that 2,986 rows share 60 customers."
+  ]
+}

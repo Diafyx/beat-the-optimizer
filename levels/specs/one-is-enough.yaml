@@ -49,4 +49,6 @@ level:
   locks: []
   stats: []
   explanation:
-    - Written after the first authoring run, from what PostgreSQL estimated.
+    - 'PostgreSQL read all 750,000 orders, 750,000, and made them unique by customer_id, 750,000, which left the 50,000 customers who ordered. It read all 50,000 customers, 50,000, and hashed the two, 50,000 + 50,000. With 50,000 rows from the join, the plan costs 1,700,000.'
+    - 'Its estimates were right: 750,000 orders from 50,000 customers. But it counts a page read in order as 1 and a jump to a random page as 4, and a page holds about 185 orders. So reading every order looked cheaper than 50,000 jumps into orders_customer_id_idx.'
+    - "Read the customers, 50,000, and look up each one's orders through orders_customer_id_idx, which holds every column the subquery needs. EXISTS asks only whether an order exists, so each lookup stops at its first entry: 4 × 50,000 + 50,000 = 250,000, and the plan costs 350,000. A join that returns every order would fetch all 750,000 entries; for EXISTS, one is enough."
