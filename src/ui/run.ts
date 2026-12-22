@@ -115,13 +115,15 @@ function result(
 ): HTMLElement[] {
   const { best, optimizer } = level.costs;
   const miss = worstMiss(level);
+  // The roles are the table's own. A narrow screen lays out each row as a grid
+  // (src/style.css), and some browsers then stop reading it as a table.
   const row = (name: string, cost: number): HTMLElement =>
     el(
       'tr',
-      {},
-      el('th', { scope: 'row' }, name),
-      el('td', {}, formatCount(cost)),
-      el('td', {}, timesBest(cost, best)),
+      { role: 'row' },
+      el('th', { scope: 'row', role: 'rowheader' }, name),
+      el('td', { role: 'cell' }, formatCount(cost)),
+      el('td', { role: 'cell' }, timesBest(cost, best)),
     );
   return [
     ...(miss === null
@@ -137,11 +139,11 @@ function result(
       : [el('p', { class: 'stops' }, stopNote(level.limit, stops(operators), stops(theirs)))]),
     el(
       'table',
-      { class: 'costs' },
+      { class: 'costs', role: 'table' },
       el('caption', {}, 'Points: the rows each plan touches'),
       el(
         'tbody',
-        {},
+        { role: 'rowgroup' },
         row('You', yours),
         row('The Optimizer', optimizer),
         row('Perfect plan', best),

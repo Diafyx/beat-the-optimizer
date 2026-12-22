@@ -42,6 +42,40 @@ test.describe('running a plan', () => {
     );
   });
 
+  test('fits the result of the costliest plan in the game on a 320 px screen', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/?level=a-small-country');
+    await page.getByRole('button', { name: /^orders/ }).click();
+    await page.getByRole('button', { name: /^Jump to rows by customer_id/ }).click();
+    await page.getByRole('button', { name: /^customers/ }).click();
+    await page.getByRole('button', { name: /^Compare every pair/ }).click();
+    await page.getByRole('button', { name: /^Jump to rows by country_id/ }).click();
+    await page.getByRole('button', { name: /^parcels/ }).click();
+    await page.getByRole('button', { name: /^Compare every pair/ }).click();
+    await page.getByRole('button', { name: /^Jump to rows by order_id/ }).click();
+    await page.getByRole('button', { name: /^Sort both sides and zip them/ }).click();
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await page.getByRole('button', { name: /^Race/ }).click();
+    const costs = page.getByRole('table', { name: 'Points: the rows each plan touches' });
+    await expect(costs.getByRole('row')).toHaveText([
+      'You1,050,031,202,12635,374,834.15× best',
+      'The Optimizer2,015,18567.89× best',
+      'Perfect plan29,6831× best',
+    ]);
+    // The race and the points table fit without scrolling sideways.
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+    ).toBe(false);
+    // On a narrow screen, the multiple of the best goes under the points.
+    const [points, multiple] = await costs
+      .getByRole('row')
+      .first()
+      .getByRole('cell')
+      .evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect()));
+    expect(multiple?.top).toBeGreaterThanOrEqual(points?.bottom ?? Infinity);
+  });
+
   test('allows four runs', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/?level=needle');
