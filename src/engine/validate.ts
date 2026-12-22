@@ -15,6 +15,16 @@ export interface LevelError {
 }
 
 const key = (ref: ColumnRef): string => `${ref.table}.${ref.column}`;
+
+/**
+ * The most common combinations a statistics object can have when its target
+ * is the default: authoring sets `default_statistics_target` to 10,000, the
+ * largest target PostgreSQL allows (ADR 0010).
+ */
+const DEFAULT_TARGET = 10_000;
+
+/** How far a sum of shares may go above 1 from rounding. */
+const ROUNDING = 1e-9;
 const setKey = (tables: readonly string[]): string => [...tables].sort().join(', ');
 
 /** The values that appear more than once, each once. */
@@ -601,6 +611,78 @@ class Validator {
     }
   }
 
+  /**
+   * Rule 12, for statistics objects (ADR 0010): each is on different columns
+   * of its table, has a unique name, has exactly the lists of its kinds, and
+   * its lists fit its columns and its target.
+   */
+  statistics(): void {
+    const all = this.level.tables.flatMap((table) =>
+      (table.statistics ?? []).map((statistics) => ({ table, statistics })),
+    );
+    for (const name of repeated(all.map(({ statistics }) => statistics.name))) {
+      this.add(12, `The statistics object ${name} is defined more than once`);
+    }
+    for (const { table, statistics } of all) {
+      const { name, columns, kinds, target, dependencies, mostCommon } = statistics;
+      const where = `The statistics object ${name}`;
+      for (const column of columns) {
+        if (!table.columns.some((defined) => defined.name === column)) {
+          this.add(12, `${where} names ${table.name}.${column}, which is not a column`);
+        }
+      }
+      for (const column of repeated(columns)) {
+        this.add(12, `${where} has the column ${column} more than once`);
+      }
+      for (const [kind, list] of [
+        ['dependencies', dependencies],
+        ['mcv', mostCommon],
+      ] as const) {
+        if (kinds.includes(kind) !== (list !== null)) {
+          this.add(
+            12,
+            list === null
+              ? `${where} has the kind ${kind}, but no list for it`
+              : `${where} has a list for the kind ${kind}, which it does not have`,
+          );
+        }
+      }
+      for (const { from, to } of dependencies ?? []) {
+        const named = [...from, to];
+        const dependency = `${from.join(', ')} → ${to}`;
+        for (const column of named.filter((column) => !columns.includes(column))) {
+          this.add(
+            12,
+            `${where} has the dependency ${dependency} on ${column}, not one of its columns`,
+          );
+        }
+        if (new Set(named).size !== named.length) {
+          this.add(12, `${where} has the dependency ${dependency}, which repeats a column`);
+        }
+      }
+      if (mostCommon === null) continue;
+      for (const { values } of mostCommon.filter(
+        ({ values }) => values.length !== columns.length,
+      )) {
+        this.add(
+          12,
+          `${where} has the combination ${JSON.stringify(values)}, not one value for each of its ${String(columns.length)} columns`,
+        );
+      }
+      const total = mostCommon.reduce((sum, { frequency }) => sum + frequency, 0);
+      if (total > 1 + ROUNDING) {
+        this.add(12, `${where} has combinations whose shares add up to ${String(total)}, above 1`);
+      }
+      const most = target ?? DEFAULT_TARGET;
+      if (mostCommon.length > most) {
+        this.add(
+          12,
+          `${where} has ${String(mostCommon.length)} combinations, more than its target ${String(most)} allows`,
+        );
+      }
+    }
+  }
+
   /** Rule 6: the stored costs match the engine. Needs rules 1 to 5. */
   costs(): void {
     const { costs, optimizer } = this.level;
@@ -692,5 +774,6 @@ export function validateLevel(level: Level): LevelError[] {
   }
   validator.solvable();
   validator.explain();
+  validator.statistics();
   return validator.errors;
 }

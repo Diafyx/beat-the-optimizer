@@ -1,5 +1,5 @@
 /**
- * Types for a level file, matching schema/level.schema.json (formats 1 to 4).
+ * Types for a level file, matching schema/level.schema.json (formats 1 to 4, and 6).
  * docs/level-format.md explains each field.
  */
 
@@ -27,33 +27,69 @@ export interface Column {
 /** How the query filters a column: to one value, to a list of them, or to a range. */
 export type FilterKind = '=' | 'in' | 'range';
 
-/** A B-tree index on one column, or in formats 3 and 4 on one or two (ADR 0007). */
+/** A B-tree index on one column, or in formats 3, 4 and 6 on one or two (ADR 0007). */
 export interface Index {
   readonly name: string;
   /** Its only column, or its first. */
   readonly column: string;
-  /** Formats 3 and 4 only: the second column. */
+  /** Formats 3, 4 and 6 only: the second column. */
   readonly second?: {
     readonly column: string;
     /** The query's filter on the first column, then on the second; null for none. */
     readonly filters: readonly [FilterKind | null, FilterKind | null];
   };
-  /** Formats 3 and 4 only: it has every column of its table that the query uses. */
+  /** Formats 3, 4 and 6 only: it has every column of its table that the query uses. */
   readonly covers?: boolean;
 }
 
 /** The subquery that reads a table: `EXISTS` or `NOT EXISTS` (ADR 0008). */
 export type Subquery = 'exists' | 'notExists';
 
+/** What a statistics object collects (ADR 0010). */
+export type StatisticsKind = 'dependencies' | 'mcv';
+
+/** A value in a list of common combinations: `null` for SQL's NULL. */
+export type CombinationValue = Scalar | null;
+
+/**
+ * Extended statistics on two or three columns of one table, made with
+ * `CREATE STATISTICS`, as `pg_stats_ext` has them after `ANALYZE` (ADR 0010).
+ * They change PostgreSQL's estimates, never a cost.
+ */
+export interface StatisticsObject {
+  readonly name: string;
+  readonly columns: readonly string[];
+  readonly kinds: readonly StatisticsKind[];
+  /** The object's own statistics target, or null for the default. */
+  readonly target: number | null;
+  /** How far the `from` columns decide `to`; null without the kind `dependencies`. */
+  readonly dependencies:
+    | readonly { readonly from: readonly string[]; readonly to: string; readonly degree: number }[]
+    | null;
+  /**
+   * The most common combinations, one value for each column, with their share
+   * of rows and the product of each column's own share; null without the kind `mcv`.
+   */
+  readonly mostCommon:
+    | readonly {
+        readonly values: readonly CombinationValue[];
+        readonly frequency: number;
+        readonly baseFrequency: number;
+      }[]
+    | null;
+}
+
 export interface Table {
   readonly name: string;
   readonly rows: number;
-  /** Format 4 only, for a table that a subquery reads. */
+  /** Formats 4 and 6, for a table that a subquery reads. */
   readonly subquery?: Subquery;
   readonly filter: string | null;
   readonly storedOrder: string | null;
   readonly columns: readonly Column[];
   readonly indexes: readonly Index[];
+  /** Format 6 only: the table's statistics objects, at least one. */
+  readonly statistics?: readonly StatisticsObject[];
 }
 
 /** An equality join predicate: left.column = right.column. */
@@ -176,7 +212,7 @@ export interface Cardinalities {
   readonly scans: readonly ScanCardinality[];
   readonly joins: readonly JoinCardinality[];
   readonly lookups: readonly LookupCardinality[];
-  /** Format 4 only: one per subquery's table and set of tables it can join. */
+  /** Formats 4 and 6 only: one per subquery's table and set of tables it can join. */
   readonly searches?: readonly SearchCardinality[];
   /** Format 2 only: one stop per stream a plan can stop in. */
   readonly stops?: readonly Stop[];
@@ -221,10 +257,11 @@ export interface Scoring {
 
 export interface Level {
   /**
-   * 4 when the query has an EXISTS or a NOT EXISTS, else 3 when an index has
-   * two columns, 2 when the query has a LIMIT, else 1.
+   * 6 when a table has a statistics object, else 4 when the query has an
+   * EXISTS or a NOT EXISTS, 3 when an index has two columns, 2 when the query
+   * has a LIMIT, else 1.
    */
-  readonly format: 1 | 2 | 3 | 4;
+  readonly format: 1 | 2 | 3 | 4 | 6;
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];
