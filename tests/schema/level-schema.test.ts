@@ -324,6 +324,109 @@ describe('schema/level.schema.json', () => {
     });
   });
 
+  describe('format 5, for GROUP BY', () => {
+    type Json = Record<string, unknown>;
+    type Parts = Json & {
+      tables: (Json & { indexes: Json[] })[];
+      groupBy: Json & { keys: Json[]; aggregates: Json[] };
+      cardinalities: Json;
+      optimizer: Json & { plan: Json };
+      costs: Json & { bestPlan: Json };
+      locks: Json[];
+    };
+    const grouped = JSON.parse(readFileSync('tests/fixtures/group-by-level.json', 'utf8')) as Parts;
+    const changed = (edit: (level: Parts) => void): unknown => {
+      const level = structuredClone(grouped);
+      edit(level);
+      return level;
+    };
+
+    it('accepts the hand-written example with GROUP BY', () => {
+      expect(validate(grouped), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it('rejects a GROUP BY together with extended statistics, in either format', () => {
+      const { statistics } = (
+        JSON.parse(readFileSync('tests/fixtures/statistics-level.json', 'utf8')) as Parts
+      ).tables[0] as Json;
+      const both = (format: number): unknown =>
+        changed((level) => {
+          level['format'] = format;
+          Object.assign(level.tables[0] ?? {}, { statistics });
+        });
+      expect(validate(both(5))).toBe(false);
+      expect(validate(both(6))).toBe(false);
+    });
+
+    it('accepts an aggregate lock, a key that divides its column and two keys', () => {
+      const level = changed((level) => {
+        level.locks.push({ kind: 'aggregate', method: 'sorted' });
+        level.groupBy.keys = [
+          { table: 'orders', column: 'customer_id', divideBy: 10 },
+          { table: 'orders', column: 'order_id' },
+        ];
+        level.groupBy.aggregates.push({ fn: 'sum', column: { table: 'orders', column: 'amount' } });
+      });
+      expect(validate(level), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it.each<[string, (level: Parts) => void]>([
+      ['a GROUP BY in format 4', (level) => (level['format'] = 4)],
+      ['format 5 without a GROUP BY', (level) => Reflect.deleteProperty(level, 'groupBy')],
+      ['format 5 without groups', (level) => Reflect.deleteProperty(level.cardinalities, 'groups')],
+      [
+        'an ORDER BY column',
+        (level) => (level['orderBy'] = { table: 'orders', column: 'order_id' }),
+      ],
+      ['a limit', (level) => (level['limit'] = 10)],
+      ['a subquery', (level) => Object.assign(level.tables[0] ?? {}, { subquery: 'exists' })],
+      [
+        "PostgreSQL's plan without an aggregate",
+        (level) => Reflect.deleteProperty(level.optimizer.plan, 'aggregate'),
+      ],
+      [
+        'a best plan without an aggregate',
+        (level) => Reflect.deleteProperty(level.costs.bestPlan, 'aggregate'),
+      ],
+      ['an unknown aggregate method', (level) => (level.costs.bestPlan['aggregate'] = 'mixed')],
+      ['no keys', (level) => (level.groupBy.keys = [])],
+      [
+        'three keys',
+        (level) =>
+          (level.groupBy.keys = ['order_id', 'customer_id', 'amount'].map((column) => ({
+            table: 'orders',
+            column,
+          }))),
+      ],
+      ['no aggregates', (level) => (level.groupBy.aggregates = [])],
+      ['a sum without a column', (level) => (level.groupBy.aggregates = [{ fn: 'sum' }])],
+      ['an unknown aggregate', (level) => (level.groupBy.aggregates = [{ fn: 'median' }])],
+      [
+        'a key divided by 1',
+        (level) => Object.assign(level.groupBy.keys[0] ?? {}, { divideBy: 1 }),
+      ],
+      [
+        'a key divided by a fraction',
+        (level) => Object.assign(level.groupBy.keys[0] ?? {}, { divideBy: 2.5 }),
+      ],
+      ['no ordered', (level) => Reflect.deleteProperty(level.groupBy, 'ordered')],
+      [
+        'an index that does not say whether it covers the query',
+        (level) => Reflect.deleteProperty(level.tables[0]?.indexes[0] ?? {}, 'covers'),
+      ],
+    ])('rejects %s', (_, edit) => {
+      expect(validate(changed(edit))).toBe(false);
+    });
+
+    it('rejects a GROUP BY, groups, an aggregate or an aggregate lock in format 1', () => {
+      expect(validate(variant(['groupBy'], grouped.groupBy))).toBe(false);
+      expect(validate(variant(['cardinalities', 'groups'], 1))).toBe(false);
+      expect(validate(variant([...plan, 'aggregate'], 'hash'))).toBe(false);
+      expect(validate(variant(['optimizer', 'plan', 'aggregate'], 'hash'))).toBe(false);
+      expect(validate(variant(['locks'], [{ kind: 'aggregate', method: 'hash' }]))).toBe(false);
+    });
+  });
+
   it('accepts each kind of lock', () => {
     const locks = [
       { kind: 'joinOrder', tables: ['authors', 'books'] },

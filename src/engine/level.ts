@@ -1,5 +1,5 @@
 /**
- * Types for a level file, matching schema/level.schema.json (formats 1 to 4, and 6).
+ * Types for a level file, matching schema/level.schema.json (formats 1 to 6).
  * docs/level-format.md explains each field.
  */
 
@@ -27,18 +27,18 @@ export interface Column {
 /** How the query filters a column: to one value, to a list of them, or to a range. */
 export type FilterKind = '=' | 'in' | 'range';
 
-/** A B-tree index on one column, or in formats 3, 4 and 6 on one or two (ADR 0007). */
+/** A B-tree index on one column, or in formats 3 to 6 on one or two (ADR 0007). */
 export interface Index {
   readonly name: string;
   /** Its only column, or its first. */
   readonly column: string;
-  /** Formats 3, 4 and 6 only: the second column. */
+  /** Formats 3 to 6 only: the second column. */
   readonly second?: {
     readonly column: string;
     /** The query's filter on the first column, then on the second; null for none. */
     readonly filters: readonly [FilterKind | null, FilterKind | null];
   };
-  /** Formats 3, 4 and 6 only: it has every column of its table that the query uses. */
+  /** Formats 3 to 6 only: it has every column of its table that the query uses. */
   readonly covers?: boolean;
 }
 
@@ -109,16 +109,48 @@ export type Step =
   | { readonly join: 'hash' | 'nestedLoop' | 'merge'; readonly scan: Scan }
   | { readonly join: 'indexNestedLoop'; readonly table: string; readonly index: string };
 
-/** A left-deep plan: scan the first table, then join one table per step. */
+/** How a plan groups its rows for a GROUP BY (ADR 0009): in a hash table, or by sorted runs. */
+export type AggregateMethod = 'hash' | 'sorted';
+
+/**
+ * A left-deep plan: scan the first table, then join one table per step. In
+ * format 5, it then groups the result of the last join.
+ */
 export interface Plan {
   readonly first: Scan;
   readonly steps: readonly Step[];
+  /** Format 5 only: how the plan groups its rows. */
+  readonly aggregate?: AggregateMethod;
 }
 
 export type Lock =
   | { readonly kind: 'joinOrder'; readonly tables: readonly string[] }
   | { readonly kind: 'joinMethod'; readonly method: JoinMethod }
-  | { readonly kind: 'access'; readonly scan: Scan };
+  | { readonly kind: 'access'; readonly scan: Scan }
+  | { readonly kind: 'aggregate'; readonly method: AggregateMethod };
+
+/**
+ * A key of a GROUP BY (ADR 0009, rule 5): a column, or an integer column
+ * divided by a whole number `divideBy`, such as `amount_cents / 10000`.
+ */
+export interface GroupKey extends ColumnRef {
+  readonly divideBy?: number;
+}
+
+/** An aggregate the query returns: `count(*)` when it has no column. */
+export interface Aggregate {
+  readonly fn: 'count' | 'sum' | 'min' | 'max' | 'avg';
+  readonly column?: ColumnRef;
+}
+
+/** Format 5 only: the query's GROUP BY (ADR 0009, rule 1). */
+export interface GroupBy {
+  /** One or two keys, in the order of the GROUP BY. */
+  readonly keys: readonly GroupKey[];
+  readonly aggregates: readonly Aggregate[];
+  /** Whether the query has ORDER BY on the keys, in the same order. */
+  readonly ordered: boolean;
+}
 
 export interface IndexCardinality {
   readonly index: string;
@@ -216,6 +248,8 @@ export interface Cardinalities {
   readonly searches?: readonly SearchCardinality[];
   /** Format 2 only: one stop per stream a plan can stop in. */
   readonly stops?: readonly Stop[];
+  /** Format 5 only: the groups of the GROUP BY, the rows the query returns. */
+  readonly groups?: number;
 }
 
 export interface ExplainNode {
@@ -252,16 +286,17 @@ export interface Scoring {
   readonly joins: readonly JoinPredicate[];
   readonly orderBy: ColumnRef | null;
   readonly limit?: number;
+  readonly groupBy?: GroupBy;
   readonly cardinalities: Cardinalities;
 }
 
 export interface Level {
   /**
-   * 6 when a table has a statistics object, else 4 when the query has an
-   * EXISTS or a NOT EXISTS, 3 when an index has two columns, 2 when the query
-   * has a LIMIT, else 1.
+   * 6 when a table has a statistics object, else 5 when the query has a GROUP
+   * BY, 4 when it has an EXISTS or a NOT EXISTS, 3 when an index has two
+   * columns, 2 when the query has a LIMIT, else 1.
    */
-  readonly format: 1 | 2 | 3 | 4 | 6;
+  readonly format: 1 | 2 | 3 | 4 | 5 | 6;
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];
@@ -271,6 +306,8 @@ export interface Level {
   readonly orderBy: ColumnRef | null;
   /** Format 2 only: the query's LIMIT. */
   readonly limit?: number;
+  /** Format 5 only: the query's GROUP BY. Its ORDER BY, if any, is in `groupBy.ordered`. */
+  readonly groupBy?: GroupBy;
   readonly locks: readonly Lock[];
   readonly cardinalities: Cardinalities;
   readonly optimizer: Optimizer;

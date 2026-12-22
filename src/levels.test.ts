@@ -64,6 +64,23 @@ describe('levels', () => {
     for (const puzzle of puzzles) expect(puzzle).toBeGreaterThan(FIRST_ROUND);
   });
 
+  // A GROUP BY doubles the plans (ADR 0009, rule 2): the star example has 39,396.
+  it('keeps a four-table level with a GROUP BY within 50,000 plans', () => {
+    const star = JSON.parse(readFileSync('tests/fixtures/star-level.json', 'utf8')) as Level;
+    const groupBy: Level['groupBy'] = {
+      keys: [
+        { table: 'stores', column: 'store_id' },
+        { table: 'products', column: 'product_id' },
+      ],
+      aggregates: [{ fn: 'count' }],
+      ordered: true,
+    };
+    const level: Level = { ...star, format: 5, groupBy };
+    const plans = enumeratePlans(level).length;
+    expect(plans).toBe(39_396);
+    expect(plans).toBeLessThanOrEqual(50_000);
+  });
+
   it('has no level for an unknown id', async () => {
     expect(await loadLevel('no-such-level')).toBeUndefined();
   });

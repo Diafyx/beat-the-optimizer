@@ -209,6 +209,8 @@ describe('renderLevel', () => {
       { kind: 'joinMethod', method: 'indexNestedLoop' },
       { kind: 'access', scan: { table: 'authors', access: 'seq' } },
       { kind: 'access', scan: { table: 'books', access: 'index', index: 'books_pkey' } },
+      { kind: 'aggregate', method: 'hash' },
+      { kind: 'aggregate', method: 'sorted' },
     ];
     const view = renderLevel({ ...example, locks });
     const sections = view.querySelectorAll(':scope > section');
@@ -224,6 +226,8 @@ describe('renderLevel', () => {
       'Every join is an index nested loop.',
       'authors is read with a seq scan.',
       'books is read through books_pkey.',
+      'The rows are grouped with a hash aggregate.',
+      'The rows are grouped with a group aggregate.',
     ]);
   });
 

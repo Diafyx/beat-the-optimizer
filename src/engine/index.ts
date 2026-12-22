@@ -3,12 +3,16 @@
  * (eslint.config.js enforces it), so the engine's internals can change freely.
  */
 export type {
+  Aggregate,
+  AggregateMethod,
   Cardinalities,
   Column,
   ColumnRef,
   ColumnStats,
   CombinationValue,
   ExplainNode,
+  GroupBy,
+  GroupKey,
   Index,
   JoinMethod,
   JoinPredicate,
@@ -28,8 +32,10 @@ export type {
   Table,
 } from './level.ts';
 export {
+  groupSorts,
   planCost,
   planStream,
+  type GroupSorts,
   type Operator,
   type PlanCost,
   type Stream,

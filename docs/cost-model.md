@@ -56,7 +56,9 @@ A plan's cost is the sum of:
 3. a sort before each merge join input that is not in order on the join
    column;
 4. a sort of the final result when the query has an `ORDER BY` and the result
-   is not in that order.
+   is not in that order;
+5. with a `GROUP BY`, the aggregate and its sorts
+   ([GROUP BY](#group-by)).
 
 ## Order
 
@@ -104,7 +106,8 @@ example,
 `sales` joins `customers`, `products` and `stores`, has 19,698: 12 join orders,
 with up to 16 ways to join `sales` and 7 to join each other table. The plan
 builder lists every plan when a level opens, so a test holds every level to
-50,000 plans or fewer (`src/levels.test.ts`).
+50,000 plans or fewer (`src/levels.test.ts`). A `GROUP BY` doubles the plans
+([GROUP BY](#group-by)): the star example with one would have 39,396.
 
 `enumeratePlans`, `allowedByLocks` and `bestPlan` in
 [`src/engine/plans.ts`](../src/engine/plans.ts) implement this section. On a
@@ -390,3 +393,68 @@ Looking up each customer's orders until the first refund fetches 982,000 rows.
 
 The first plan is the best: only 1,500 customers had a refund, and it never reads
 the others.
+
+## GROUP BY
+
+A query with `GROUP BY` returns one row for each group of its keys.
+[ADR 0009](adr/0009-score-group-by-by-the-sort-it-needs.md) decides these rules
+and explains why each matches PostgreSQL 18. They apply only to a level with a
+`GROUP BY`, and they change no constant, so every other level costs exactly what
+the rules above say. `planCost` applies them too, and the worked example below is
+one of its tests
+([`tests/fixtures/group-by-level.json`](../tests/fixtures/group-by-level.json)).
+
+`n` is the rows that reach the aggregate: `out(join)` of the last join, or
+`out(T)` of the only table. `g` is the number of groups
+(`cardinalities.groups`).
+
+1. **After every join.** A plan is a plan of the sections above, followed by
+   one aggregate: a **hash aggregate** or a **sorted aggregate**. The plan space
+   has both for every join plan, the sorted one first.
+2. **Costs.** Either aggregate costs `n` and returns `g` rows. A sorted aggregate
+   whose rows are not in order of the keys first sorts them, for
+   `n × ⌈log2 n⌉`. With `ORDER BY` on the keys, groups that are not in that
+   order are sorted, for `g × ⌈log2 g⌉`.
+3. **Order of the groups.** A hash aggregate returns its groups in no order. A
+   sorted aggregate returns them in the order of its rows.
+4. **Rows in order of the keys.** One key: the rows are in order of its column,
+   by the rules of [Order](#order). Two keys: the rows are in order of each on its
+   own, or they come from a scan of an index on the two key columns, in either
+   order. An index scan on two columns returns its rows in order of both. A nested
+   loop, an index nested loop, and a merge join that does not sort its outer input
+   keep that order; a hash join does not. If the index has the keys in the other
+   order, the sorted aggregate needs no sort, but its groups need one for
+   `ORDER BY`.
+5. **A key that divides a column**, such as `amount_cents / 10000`: rows are
+   never in its order.
+6. **Covering indexes.** An index that has every column the query uses, its keys
+   and the columns its aggregates read included, is read as in
+   [Indexes on two columns](#indexes-on-two-columns), also when every index has
+   one column.
+7. **No `LIMIT` and no subquery.** A level with a `GROUP BY` has neither.
+
+### Worked example with GROUP BY
+
+```sql
+SELECT customer_id, count(*)
+FROM orders
+GROUP BY customer_id
+ORDER BY customer_id
+```
+
+`orders` has 1,000,000 rows in no particular order, and an index
+`orders_customer_id_idx` on `customer_id`, which has every column the query uses.
+80,000 customers have ordered, and no page changed since the last `VACUUM`.
+
+| Plan                              |      Scan |                  Sort under | Aggregate |          Sort of groups |          Total |
+| --------------------------------- | --------: | --------------------------: | --------: | ----------------------: | -------------: |
+| Index-only scan, sorted aggregate | 1,000,000 |                           0 | 1,000,000 |                       0 |  **2,000,000** |
+| Seq scan, hash aggregate          | 1,000,000 |                           0 | 1,000,000 | 80,000 × 17 = 1,360,000 |  **3,360,000** |
+| Index-only scan, hash aggregate   | 1,000,000 |                           0 | 1,000,000 | 80,000 × 17 = 1,360,000 |  **3,360,000** |
+| Seq scan, sorted aggregate        | 1,000,000 | 1,000,000 × 20 = 20,000,000 | 1,000,000 |                       0 | **22,000,000** |
+
+The first plan is the best: the index returns the orders in `customer_id` order,
+so counting each run needs no sort, and the groups come out in order. With
+`sum(amount)` instead of `count(*)`, the index would not have every column
+needed, its scan would cost 4,000,000, and the hash aggregate would win at
+3,360,000.

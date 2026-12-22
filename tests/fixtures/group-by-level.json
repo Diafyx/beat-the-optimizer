@@ -1,0 +1,138 @@
+{
+  "format": 5,
+  "id": "example-orders-per-customer",
+  "title": "Orders per customer",
+  "story": [
+    "A hand-written example of a level with GROUP BY, from docs/cost-model.md. It is not one of the game's levels.",
+    "Sales wants the number of orders of each customer, in customer order."
+  ],
+  "sql": "SELECT customer_id, count(*) FROM orders GROUP BY customer_id ORDER BY customer_id",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1000000,
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "integer",
+          "stats": null
+        },
+        {
+          "name": "customer_id",
+          "type": "integer",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 80000,
+            "mostCommon": [],
+            "histogram": [1, 50000, 100000],
+            "correlation": 0.01
+          }
+        },
+        {
+          "name": "amount",
+          "type": "numeric",
+          "stats": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "orders_customer_id_idx",
+          "column": "customer_id",
+          "covers": true
+        }
+      ]
+    }
+  ],
+  "joins": [],
+  "orderBy": null,
+  "groupBy": {
+    "keys": [
+      {
+        "table": "orders",
+        "column": "customer_id"
+      }
+    ],
+    "aggregates": [
+      {
+        "fn": "count"
+      }
+    ],
+    "ordered": true
+  },
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 1000000,
+        "indexes": [
+          {
+            "index": "orders_customer_id_idx",
+            "matched": 1000000,
+            "visits": 0
+          }
+        ]
+      }
+    ],
+    "joins": [],
+    "lookups": [],
+    "groups": 80000
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {},
+    "plan": {
+      "first": {
+        "table": "orders",
+        "access": "seq"
+      },
+      "steps": [],
+      "aggregate": "hash"
+    },
+    "explain": {
+      "nodeType": "Sort",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 80000,
+      "estimatedCost": 28500.4,
+      "children": [
+        {
+          "nodeType": "Aggregate",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 80000,
+          "estimatedCost": 21200,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "estimatedRows": 1000000,
+              "estimatedCost": 15406,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 2000000,
+    "optimizer": 3360000,
+    "bestPlan": {
+      "first": {
+        "table": "orders",
+        "access": "index",
+        "index": "orders_customer_id_idx"
+      },
+      "steps": [],
+      "aggregate": "sorted"
+    }
+  },
+  "explanation": [
+    "The plan hashed 1,000,000 orders into 80,000 groups, then sorted the groups for the ORDER BY.",
+    "The index on customer_id has every column the query uses, and returns the orders in customer order, so counting each run needs no sort at all."
+  ]
+}
