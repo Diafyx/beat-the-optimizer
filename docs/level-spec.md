@@ -293,6 +293,12 @@ gh run download <run-id> --name levels
 To get the files without a pull request, start the workflow by hand:
 `gh workflow run authoring.yml --ref <branch>`.
 
+A new level goes at the end of `LEVEL_IDS` in `src/levels.ts`, and into
+`ADDED_LEVELS` with the puzzle that first plays it. That puzzle is on a day
+after the pull request is deployed, so no puzzle a player may already have
+seen changes. Puzzles #1 to #50 played the first 50 levels; the other days
+after them rerun the levels in `RERUN_ORDER`.
+
 A table inserted in order of a column is stored in that order, its
 `storedOrder`. An `afterAnalyze` statement that updates rows moves them, so a
 level should not rely on both.
