@@ -27,6 +27,30 @@ const DEFAULT_TARGET = 10_000;
 const ROUNDING = 1e-9;
 const setKey = (tables: readonly string[]): string => [...tables].sort().join(', ');
 
+/** The column types a GROUP BY key can divide (ADR 0009, rule 5). */
+const INTEGERS: readonly string[] = ['smallint', 'integer', 'bigint'];
+/** The column types that `sum` and `avg` read. */
+const NUMBERS: readonly string[] = [...INTEGERS, 'numeric', 'real', 'double precision'];
+
+/** The columns a GROUP BY uses: its keys and what its aggregates read. */
+const groupColumns = (groupBy: Level['groupBy']): ColumnRef[] => [
+  ...(groupBy?.keys ?? []),
+  ...(groupBy?.aggregates ?? []).flatMap(({ column }) => (column === undefined ? [] : [column])),
+];
+
+/** The columns equal to `column` in the result of every join, `column` included. */
+function equalColumns(level: Pick<Level, 'joins'>): (column: string) => ReadonlySet<string> {
+  const classes = new Map<string, ReadonlySet<string>>();
+  const of = (column: string): ReadonlySet<string> => classes.get(column) ?? new Set([column]);
+  for (const { left, right } of level.joins) {
+    const merged = new Set([...of(key(left)), ...of(key(right))]);
+    for (const column of merged) {
+      classes.set(column, merged);
+    }
+  }
+  return of;
+}
+
 /** The values that appear more than once, each once. */
 function repeated(values: readonly string[]): string[] {
   return [...new Set(values.filter((value, i) => values.indexOf(value) !== i))];
@@ -140,6 +164,14 @@ class Validator {
     }
     if (this.level.orderBy !== null) {
       column('ORDER BY', this.level.orderBy);
+    }
+    for (const ref of this.level.groupBy?.keys ?? []) {
+      column('A GROUP BY key', ref);
+    }
+    for (const { fn, column: ref } of this.level.groupBy?.aggregates ?? []) {
+      if (ref !== undefined) {
+        column(`The aggregate ${fn}`, ref);
+      }
     }
     for (const lock of this.level.locks) {
       if (lock.kind === 'joinOrder') {
@@ -357,10 +389,11 @@ class Validator {
    * within its bounds. Needs rules 1 to 4.
    */
   indexes(): void {
-    const { tables, joins, orderBy, cardinalities } = this.level;
+    const { tables, joins, orderBy, groupBy, cardinalities } = this.level;
     const used = [
       ...joins.flatMap(({ left, right }) => [left, right]),
       ...(orderBy === null ? [] : [orderBy]),
+      ...groupColumns(groupBy),
     ];
     const atMost = (where: string, what: string, value: number, most: number): void => {
       if (value > most) {
@@ -420,6 +453,85 @@ class Validator {
           if (name !== index.name) continue;
           visits(`The lookup count of ${name} after ${setKey(outer)}`, covers, looked, fetched);
         }
+      }
+    }
+  }
+
+  /**
+   * Rule 13, for a GROUP BY: the keys and aggregates are ones the rules
+   * score, the count of groups is within its bounds, every plan groups its
+   * rows, and a sorted aggregate never relies on an order that PostgreSQL
+   * can't know. The schema keeps a LIMIT, a subquery and `orderBy` out of
+   * format 5. Needs rules 1 to 4.
+   */
+  groupBy(): void {
+    const { groupBy, locks, optimizer, costs } = this.level;
+    const plans: [string, Plan][] = [
+      ['optimizer.plan', optimizer.plan],
+      ['costs.bestPlan', costs.bestPlan],
+    ];
+    if (groupBy === undefined) {
+      for (const [where] of plans.filter(([, plan]) => plan.aggregate !== undefined)) {
+        this.add(13, `${where} groups its rows, but the query has no GROUP BY`);
+      }
+      if (locks.some(({ kind }) => kind === 'aggregate')) {
+        this.add(13, 'An aggregate lock is set, but the query has no GROUP BY');
+      }
+      return;
+    }
+    const { tables, cardinalities } = this.level;
+    for (const [where] of plans.filter(([, plan]) => plan.aggregate === undefined)) {
+      this.add(13, `${where} does not say how it groups its rows`);
+    }
+
+    const equal = equalColumns(this.level);
+    const [one, two] = groupBy.keys;
+    if (one !== undefined && two !== undefined && equal(key(one)).has(key(two))) {
+      this.add(13, `The GROUP BY keys ${key(one)} and ${key(two)} are always equal`);
+    }
+    // Rule 2 has checked that every key and aggregate names a column.
+    const types = new Map<string, string>(
+      tables.flatMap(({ name, columns }) =>
+        columns.map((column) => [`${name}.${column.name}`, column.type] as const),
+      ),
+    );
+    const type = (ref: ColumnRef): string => String(types.get(key(ref)));
+    for (const ref of groupBy.keys.filter(({ divideBy }) => divideBy !== undefined)) {
+      if (!INTEGERS.includes(type(ref))) {
+        this.add(13, `The GROUP BY key ${key(ref)} divides a ${type(ref)} column, not an integer`);
+      }
+    }
+    for (const { fn, column } of groupBy.aggregates) {
+      if (
+        column !== undefined &&
+        (fn === 'sum' || fn === 'avg') &&
+        !NUMBERS.includes(type(column))
+      ) {
+        this.add(13, `The aggregate ${fn} reads ${key(column)}, a ${type(column)} column`);
+      }
+    }
+
+    const { groups } = cardinalities;
+    const rows = new Counts(this.level).rows(tables.map(({ name }) => name));
+    if (groups === undefined) {
+      this.add(13, 'cardinalities has no count of the groups');
+    } else if (groups > rows || (groups === 0 && rows > 0)) {
+      this.add(13, `The query has ${String(groups)} groups of its ${String(rows)} rows`);
+    }
+
+    // A seq scan's stored order is one that PostgreSQL never knows, so an
+    // index must give it the same order at no greater cost (rule 4).
+    const keys = groupBy.keys.map((ref) => equal(key(ref)));
+    for (const { name, storedOrder, indexes } of tables) {
+      if (
+        storedOrder !== null &&
+        keys.some((set) => set.has(`${name}.${storedOrder}`)) &&
+        !indexes.some(({ column }) => column === storedOrder)
+      ) {
+        this.add(
+          13,
+          `${name} is stored in order of ${name}.${storedOrder}, which a GROUP BY key is equal to, but no index starts with it`,
+        );
       }
     }
   }
@@ -766,6 +878,7 @@ export function validateLevel(level: Level): LevelError[] {
     validator.stops();
     validator.indexes();
     validator.searches();
+    validator.groupBy();
   }
   validator.plan('optimizer.plan', level.optimizer.plan);
   validator.plan('costs.bestPlan', level.costs.bestPlan);

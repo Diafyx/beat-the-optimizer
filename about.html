@@ -72,6 +72,14 @@
         subquery: it makes those rows unique first, which costs 1 per row.
       </p>
       <p>
+        <code>GROUP BY</code> returns one row per group. A plan groups its rows after the last join,
+        in one of two ways, and each costs 1 per row: a hash aggregate puts each row in its group's
+        bucket, and a sorted aggregate counts each run of rows with the same keys. The sorted one
+        first sorts the rows, unless they already come in order of the keys from an index, a stored
+        order or a join. With <code>ORDER BY</code> on the keys, the groups of a hash aggregate are
+        sorted too.
+      </p>
+      <p>
         With <code>LIMIT</code> <var>k</var>, a plan stops once it has returned <var>k</var> rows,
         and each operator costs only the rows it touched before then. A sort, the hashed side of a
         hash join and the inner side of a nested loop still read all of their input first, so a plan

@@ -250,6 +250,10 @@ function lock(item: Lock): (Node | string)[] {
       return item.scan.access === 'seq'
         ? [code(item.scan.table), ' is read with a seq scan.']
         : [code(item.scan.table), ' is read through ', code(item.scan.index), '.'];
+    case 'aggregate':
+      return [
+        `The rows are grouped with a ${item.method === 'hash' ? 'hash aggregate' : 'group aggregate'}.`,
+      ];
   }
 }
 
