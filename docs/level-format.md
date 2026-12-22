@@ -47,8 +47,10 @@ One exception: for each table with a filter, the plan builder shows
 PostgreSQL's row estimate for that filter (`estimatedRows` of the table's scan
 in `optimizer.explain`, unless the scan is on the inner side of a nested
 loop). It is what the Optimizer believes, not the true count, and it is the
-guess the player tries to beat. `src/ui/guesses.ts` is the only code that
-reads it.
+guess the player tries to beat. In a level with a `GROUP BY`, the question how to
+group the rows also shows PostgreSQL's estimate of the number of groups
+(`estimatedRows` of the topmost `Aggregate`). `src/ui/guesses.ts` is the only code
+that reads these estimates before a run.
 
 ## Fields
 

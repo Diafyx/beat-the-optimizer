@@ -8,6 +8,7 @@ type Candidate = ReturnType<typeof candidates>[number];
 
 const read = (path: string): Level => JSON.parse(readFileSync(path, 'utf8')) as Level;
 const example = read('tests/fixtures/example-level.json');
+const grouped = read('tests/fixtures/group-by-level.json');
 const levels = LEVEL_IDS.map((id) => read(`levels/${id}.json`));
 
 /** What the walk below reads from `choices`: every answer, and the plan or else the open question. */
@@ -111,6 +112,75 @@ describe('choices', () => {
     const built = buildable(level, true);
     expect(built.length).toBeLessThan(enumeratePlans(level).length);
     expect(built.sort()).toEqual(allowed(level).sort());
+  });
+
+  /** Two tables, with a GROUP BY on a key of each. */
+  const joinedGroups: Level = {
+    ...example,
+    orderBy: null,
+    groupBy: {
+      keys: [
+        { table: 'authors', column: 'country' },
+        { table: 'books', column: 'author_id' },
+      ],
+      aggregates: [{ fn: 'count' }],
+      ordered: true,
+    },
+  };
+
+  it.each<[string, Level]>([
+    ['of one table', grouped],
+    ['of two tables', joinedGroups],
+    [
+      'locked to a hash aggregate',
+      { ...joinedGroups, locks: [{ kind: 'aggregate', method: 'hash' }] },
+    ],
+    [
+      'with a locked join and a locked aggregate',
+      {
+        ...joinedGroups,
+        locks: [
+          { kind: 'joinMethod', method: 'merge' },
+          { kind: 'aggregate', method: 'sorted' },
+        ],
+      },
+    ],
+  ])('builds every plan of a GROUP BY %s, each once, and no other', (_, level) => {
+    const built = buildable(level, true);
+    expect(built.length).toBeGreaterThan(0);
+    expect(built.sort()).toEqual(allowed(level).sort());
+    expect(new Set(built).size).toBe(built.length);
+  });
+
+  it('asks last how to group the rows, with the plan so far', () => {
+    const chosen = new Map([
+      ['start', 'authors'],
+      ['access:authors', 'seq'],
+      ['method:books', 'indexNestedLoop:books_author_id_idx'],
+    ]);
+    const { questions, plan } = choices(joinedGroups, chosen);
+    expect(plan).toBeNull();
+    const last = questions.at(-1);
+    expect(last).toMatchObject({
+      kind: 'aggregate',
+      key: 'aggregate',
+      table: '',
+      step: 1,
+      options: [
+        { value: 'sorted', enabled: true },
+        { value: 'hash', enabled: true },
+      ],
+      answer: null,
+    });
+    const joins = {
+      first: { table: 'authors', access: 'seq' },
+      steps: [{ join: 'indexNestedLoop', table: 'books', index: 'books_author_id_idx' }],
+    };
+    expect(last?.soFar).toMatchObject(joins);
+    expect(choices(joinedGroups, new Map([...chosen, ['aggregate', 'hash']])).plan).toEqual({
+      ...joins,
+      aggregate: 'hash',
+    });
   });
 
   it('starts by asking for the first table, then how it is read', () => {

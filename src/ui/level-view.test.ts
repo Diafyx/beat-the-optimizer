@@ -18,6 +18,8 @@ const twoColumns = JSON.parse(
 
 /** The hand-written example with extended statistics, from ADR 0010. */
 const placed = JSON.parse(readFileSync('tests/fixtures/statistics-level.json', 'utf8')) as Level;
+// The hand-written example with a GROUP BY (ADR 0009).
+const grouped = JSON.parse(readFileSync('tests/fixtures/group-by-level.json', 'utf8')) as Level;
 
 const text = (element: HTMLElement): string => element.textContent.replace(/\s+/g, ' ');
 
@@ -362,6 +364,7 @@ describe('renderLevel', () => {
       limited,
       twoColumns,
       placed,
+      grouped,
     ];
     for (const level of levels) {
       const hidden = ['cardinalities', 'optimizer', 'costs', 'explanation'];

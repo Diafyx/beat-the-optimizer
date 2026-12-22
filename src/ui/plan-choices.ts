@@ -3,9 +3,10 @@
  * the player can build every plan in it and no other. A plan is a sequence
  * of answers: the first table and how it is read, then for each join the
  * next table, the join method and, unless it is an index nested loop, how
- * that table is read. Each question offers the answers some plan in the
- * space has after the answers so far; one that only plans the locks forbid
- * have is offered but disabled.
+ * that table is read. With a GROUP BY, it ends with how the rows are grouped.
+ * Each question offers the answers some plan in the space has after the
+ * answers so far; one that only plans the locks forbid have is offered but
+ * disabled.
  */
 import {
   allowedByLocks,
@@ -15,22 +16,26 @@ import {
   type Scan,
 } from '../engine/index.ts';
 
-export type QuestionKind = 'start' | 'access' | 'next' | 'method';
+export type QuestionKind = 'start' | 'access' | 'next' | 'method' | 'aggregate';
 
 /** A question: its kind, a key unique in a plan, its table and how many joins come before it. */
 interface Slot {
   readonly kind: QuestionKind;
-  /** Such as `start`, `access:orders`, `next:1` or `method:orders`. */
+  /** Such as `start`, `access:orders`, `next:1`, `method:orders` or `aggregate`. */
   readonly key: string;
-  /** The table read or joined; for `start` and `next`, the table picked. */
+  /**
+   * The table read or joined; for `start` and `next`, the table picked; for
+   * `aggregate`, empty, as it groups the rows of the last join.
+   */
   readonly table: string;
   readonly step: number;
 }
 
 /**
  * One answer of a plan. The value is a table for `start` and `next`, `seq` or
- * `index:<name>` for `access`, and `hash`, `nestedLoop`, `merge` or
- * `indexNestedLoop:<name>` for `method`.
+ * `index:<name>` for `access`, `hash`, `nestedLoop`, `merge` or
+ * `indexNestedLoop:<name>` for `method`, and `hash` or `sorted` for
+ * `aggregate`.
  */
 interface Answer extends Slot {
   readonly value: string;
@@ -46,6 +51,11 @@ export interface Question extends Slot {
   readonly options: readonly Option[];
   /** The chosen value, or null if the question is still open. */
   readonly answer: string | null;
+  /**
+   * A plan with the answers before this question. For `aggregate`, they are
+   * every scan and join, so only how it groups its rows is still open.
+   */
+  readonly soFar: Plan;
 }
 
 export interface Choices {
@@ -84,6 +94,17 @@ function answers(plan: Plan): Answer[] {
         ...(step.join === 'indexNestedLoop' ? [] : [access(step.scan, i + 1)]),
       ];
     }),
+    ...(plan.aggregate === undefined
+      ? []
+      : [
+          {
+            kind: 'aggregate',
+            key: 'aggregate',
+            table: '',
+            step: plan.steps.length,
+            value: plan.aggregate,
+          } as const,
+        ]),
   ];
 }
 
@@ -136,7 +157,7 @@ export function choices(
           ? String(enabled[0])
           : null;
     const { kind, key, table, step } = slot;
-    questions.push({ kind, key, table, step, options, answer });
+    questions.push({ kind, key, table, step, options, answer, soFar: first.plan });
     if (answer === null) return { questions, plan: null };
     left = left.filter((candidate) => valueAt(candidate) === answer);
   }
