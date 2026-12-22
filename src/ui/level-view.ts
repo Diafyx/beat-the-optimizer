@@ -10,10 +10,17 @@ import type {
   JoinPredicate,
   Level,
   Lock,
+  StatisticsObject,
   Table,
 } from '../engine/index.ts';
-import { el } from './dom.ts';
-import { formatCorrelation, formatCount, formatShare, formatValue } from './format.ts';
+import { el, type Child } from './dom.ts';
+import {
+  formatCorrelation,
+  formatCount,
+  formatDegree,
+  formatShare,
+  formatValue,
+} from './format.ts';
 import { columnsInOrder } from './index-words.ts';
 import { KEYWORDS, subqueryOf } from './subquery-words.ts';
 
@@ -24,7 +31,17 @@ const METHODS: Readonly<Record<JoinMethod, string>> = {
   indexNestedLoop: 'an index nested loop',
 };
 
+/** A list of combinations longer than this starts closed. */
+const LONG_LIST = 10;
+
 const code = (text: string): HTMLElement => el('code', {}, text);
+
+/** Items in code type, with `last` before the last one, such as `city, country and currency`. */
+const codes = (items: readonly string[], last = ', '): Child[] =>
+  items.flatMap((item, i) => [
+    ...(i === 0 ? [] : [i === items.length - 1 ? last : ', ']),
+    code(item),
+  ]);
 
 function section(title: string, ...children: readonly Node[]): HTMLElement {
   return el('section', { class: 'part' }, el('h3', {}, title), ...children);
@@ -38,6 +55,28 @@ function fold(title: string, ...children: readonly Node[]): HTMLElement {
 function list(items: readonly (readonly (Node | string)[])[]): HTMLElement {
   return el('ul', {}, ...items.map((item) => el('li', {}, ...item)));
 }
+
+/** What each value or combination is, with its shares of the rows. */
+function shares(
+  caption: readonly Child[],
+  heads: readonly (readonly Child[])[],
+  rows: readonly (readonly Child[])[][],
+): HTMLElement {
+  return el(
+    'table',
+    {},
+    el('caption', {}, ...caption),
+    el('thead', {}, el('tr', {}, ...heads.map((head) => el('th', { scope: 'col' }, ...head)))),
+    el(
+      'tbody',
+      {},
+      ...rows.map((cells) => el('tr', {}, ...cells.map((cell) => el('td', {}, ...cell)))),
+    ),
+  );
+}
+
+const facts = (all: readonly (readonly [string, Child])[]): HTMLElement =>
+  el('dl', {}, ...all.flatMap(([term, value]) => [el('dt', {}, term), el('dd', {}, value)]));
 
 /** A one-line summary of a table: its rows and how they are stored. */
 function storage({ rows, storedOrder }: Table): HTMLElement {
@@ -55,51 +94,29 @@ function stats(
   column: string,
   { nullFraction, distinct, mostCommon, histogram, correlation }: ColumnStats,
 ): HTMLElement {
-  const facts: [string, string][] = [
-    ['Distinct values', formatCount(distinct)],
-    ['Nulls', formatShare(nullFraction)],
-    ...(correlation === null
-      ? []
-      : [
-          ['Correlation with the stored order', formatCorrelation(correlation)] as [string, string],
-        ]),
-  ];
   const first = histogram[0];
   const last = histogram.at(-1);
   return el(
     'div',
     { class: 'stats' },
     el('h5', {}, 'Statistics on ', code(column)),
-    el('dl', {}, ...facts.flatMap(([term, value]) => [el('dt', {}, term), el('dd', {}, value)])),
+    facts([
+      ['Distinct values', formatCount(distinct)],
+      ['Nulls', formatShare(nullFraction)],
+      ...(correlation === null
+        ? []
+        : [['Correlation with the stored order', formatCorrelation(correlation)] as const]),
+    ]),
     ...(mostCommon.length === 0
       ? []
       : [
-          el(
-            'table',
-            {},
-            el('caption', {}, 'Most common values'),
-            el(
-              'thead',
-              {},
-              el(
-                'tr',
-                {},
-                el('th', { scope: 'col' }, 'Value'),
-                el('th', { scope: 'col' }, 'Share of rows'),
-              ),
-            ),
-            el(
-              'tbody',
-              {},
-              ...mostCommon.map(({ value, frequency }) =>
-                el(
-                  'tr',
-                  {},
-                  el('td', {}, code(formatValue(value))),
-                  el('td', {}, formatShare(frequency)),
-                ),
-              ),
-            ),
+          shares(
+            ['Most common values'],
+            [['Value'], ['Share of rows']],
+            mostCommon.map(({ value, frequency }) => [
+              [code(formatValue(value))],
+              [formatShare(frequency)],
+            ]),
           ),
         ]),
     ...(first === undefined || last === undefined
@@ -115,6 +132,83 @@ function stats(
             '.',
           ),
         ]),
+  );
+}
+
+/** The most common combinations; a long list folds away under its size. */
+function combinations(
+  columns: readonly string[],
+  mostCommon: NonNullable<StatisticsObject['mostCommon']>,
+): HTMLElement {
+  const shown = shares(
+    [
+      'Most common combinations (mcv)',
+      el(
+        'p',
+        {},
+        'The base share is what PostgreSQL would assume without this list: the share of each value on its own, multiplied together.',
+      ),
+    ],
+    [codes(columns), ['Share of rows'], ['Base share']],
+    mostCommon.map(({ values, frequency, baseFrequency }) => [
+      codes(values.map(formatValue)),
+      [formatShare(frequency)],
+      [formatShare(baseFrequency)],
+    ]),
+  );
+  if (mostCommon.length <= LONG_LIST) return shown;
+  const covered = mostCommon.reduce((sum, { frequency }) => sum + frequency, 0);
+  return el(
+    'details',
+    { class: 'part' },
+    el(
+      'summary',
+      {},
+      `The ${formatCount(mostCommon.length)} most common combinations, which cover ${formatShare(covered)} of the rows`,
+    ),
+    shown,
+  );
+}
+
+/** What PostgreSQL knows about two or three columns together (ADR 0010, rule 4). */
+function together({
+  name,
+  columns,
+  kinds,
+  target,
+  dependencies,
+  mostCommon,
+}: StatisticsObject): HTMLElement {
+  return el(
+    'div',
+    { class: 'stats' },
+    el('h5', {}, 'Statistics on ', ...codes(columns, ' and '), ' together'),
+    facts([
+      ['Extended statistics', code(name)],
+      ['Kinds', kinds.join(', ')],
+      ...(target === null ? [] : [['Statistics target', formatCount(target)] as const]),
+    ]),
+    ...(target === null || mostCommon === null
+      ? []
+      : [el('p', {}, 'The target is the most combinations the list below can hold.')]),
+    ...(dependencies === null
+      ? []
+      : [
+          el('p', { class: 'label' }, 'How far columns decide each other (dependencies)'),
+          dependencies.length === 0
+            ? el('p', {}, 'None.')
+            : list(
+                dependencies.map(({ from, to, degree }) => [
+                  'When ',
+                  ...codes(from, ' and '),
+                  from.length === 1 ? ' is known, ' : ' are known, ',
+                  code(to),
+                  ` follows in ${formatShare(degree)} of rows.`,
+                  el('div', { class: 'term' }, `Degree ${formatDegree(degree)}`),
+                ]),
+              ),
+        ]),
+    ...(mostCommon === null ? [] : [combinations(columns, mostCommon)]),
   );
 }
 
@@ -138,6 +232,7 @@ function table(t: Table): HTMLElement {
       ? el('p', {}, 'None.')
       : list(t.indexes.map((index) => [code(index.name), ' on ', ...columnsInOrder(index)])),
     ...withStats.map((column) => stats(column.name, column.stats)),
+    ...(t.statistics ?? []).map(together),
   );
 }
 
