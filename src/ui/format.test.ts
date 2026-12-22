@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatCorrelation, formatCount, formatRatio, formatShare, formatValue } from './format.ts';
+import {
+  formatCorrelation,
+  formatCount,
+  formatDegree,
+  formatRatio,
+  formatShare,
+  formatValue,
+} from './format.ts';
 
 describe('format', () => {
   it('writes row counts with thousands separators', () => {
@@ -28,10 +35,18 @@ describe('format', () => {
     expect(formatCorrelation(-0.05)).toBe('-0.05');
   });
 
+  it('writes degrees to two decimals', () => {
+    expect(formatDegree(1)).toBe('1.00');
+    expect(formatDegree(0.8466)).toBe('0.85');
+    expect(formatDegree(0)).toBe('0.00');
+  });
+
   it('writes values as SQL does', () => {
     expect(formatValue('IS')).toBe("'IS'");
     expect(formatValue("night's")).toBe("'night''s'");
     expect(formatValue(42)).toBe('42');
     expect(formatValue(true)).toBe('true');
+    expect(formatValue(null)).toBe('NULL');
+    expect(formatValue('NULL')).toBe("'NULL'");
   });
 });
