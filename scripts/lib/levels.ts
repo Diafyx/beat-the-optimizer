@@ -23,7 +23,12 @@ export function levelChecker(schemaText: string): LevelChecker {
     // Ajv sets errors to null when the level is valid.
     validate(level);
     if (validate.errors) {
-      return validate.errors.map(({ instancePath, message, params }) => {
+      const { format } = level as { format?: unknown };
+      return validate.errors.map(({ instancePath, keyword, message, params }) => {
+        // The schema forbids a field with `false` only where the format does not have it.
+        if (keyword === 'false schema') {
+          return `schema: level${instancePath} is not allowed in format ${String(format)}`;
+        }
         const extra =
           'additionalProperty' in params ? `: ${String(params['additionalProperty'])}` : '';
         return `schema: level${instancePath} ${String(message)}${extra}`;

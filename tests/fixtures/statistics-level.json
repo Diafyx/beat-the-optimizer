@@ -1,0 +1,293 @@
+{
+  "format": 6,
+  "id": "example-oslo-in-sweden",
+  "title": "Oslo, Sweden",
+  "story": [
+    "A hand-written example of a level with extended statistics, from ADR 0010. It is not one of the game's levels.",
+    "A bad import last night wrote a few Oslo orders with the country SE. Support wants their lines, to fix them."
+  ],
+  "sql": "SELECT orders.order_id, order_lines.item FROM orders JOIN order_lines ON order_lines.order_id = orders.order_id WHERE orders.city = 'Oslo' AND orders.country = 'SE'",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 100000,
+      "filter": "orders.city = 'Oslo' AND orders.country = 'SE'",
+      "storedOrder": null,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "integer",
+          "stats": null
+        },
+        {
+          "name": "city",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 6,
+            "mostCommon": [
+              {
+                "value": "Stockholm",
+                "frequency": 0.25
+              },
+              {
+                "value": "Copenhagen",
+                "frequency": 0.2
+              },
+              {
+                "value": "Oslo",
+                "frequency": 0.2
+              },
+              {
+                "value": "Aarhus",
+                "frequency": 0.15
+              },
+              {
+                "value": "Bergen",
+                "frequency": 0.1
+              },
+              {
+                "value": "Gothenburg",
+                "frequency": 0.1
+              }
+            ],
+            "histogram": [],
+            "correlation": 0.02
+          }
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 3,
+            "mostCommon": [
+              {
+                "value": "DK",
+                "frequency": 0.35
+              },
+              {
+                "value": "SE",
+                "frequency": 0.35
+              },
+              {
+                "value": "NO",
+                "frequency": 0.3
+              }
+            ],
+            "histogram": [],
+            "correlation": 0.01
+          }
+        }
+      ],
+      "indexes": [
+        {
+          "name": "orders_city_idx",
+          "column": "city",
+          "covers": false
+        }
+      ],
+      "statistics": [
+        {
+          "name": "orders_place",
+          "columns": ["city", "country"],
+          "kinds": ["dependencies", "mcv"],
+          "target": 4,
+          "dependencies": [
+            {
+              "from": ["city"],
+              "to": "country",
+              "degree": 1
+            }
+          ],
+          "mostCommon": [
+            {
+              "values": ["Stockholm", "SE"],
+              "frequency": 0.25,
+              "baseFrequency": 0.0875
+            },
+            {
+              "values": ["Copenhagen", "DK"],
+              "frequency": 0.2,
+              "baseFrequency": 0.07
+            },
+            {
+              "values": ["Oslo", "NO"],
+              "frequency": 0.2,
+              "baseFrequency": 0.06
+            },
+            {
+              "values": ["Aarhus", "DK"],
+              "frequency": 0.15,
+              "baseFrequency": 0.0525
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "order_lines",
+      "rows": 1000000,
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "integer",
+          "stats": null
+        },
+        {
+          "name": "item",
+          "type": "text",
+          "stats": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "order_lines_order_id_idx",
+          "column": "order_id",
+          "covers": false
+        }
+      ]
+    }
+  ],
+  "joins": [
+    {
+      "left": {
+        "table": "orders",
+        "column": "order_id"
+      },
+      "right": {
+        "table": "order_lines",
+        "column": "order_id"
+      }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 12,
+        "indexes": [
+          {
+            "index": "orders_city_idx",
+            "matched": 20000
+          }
+        ]
+      },
+      {
+        "table": "order_lines",
+        "filtered": 1000000,
+        "indexes": [
+          {
+            "index": "order_lines_order_id_idx",
+            "matched": 1000000
+          }
+        ]
+      }
+    ],
+    "joins": [
+      {
+        "tables": ["orders", "order_lines"],
+        "rows": 120
+      }
+    ],
+    "lookups": [
+      {
+        "outer": ["orders"],
+        "index": "order_lines_order_id_idx",
+        "fetched": 120
+      }
+    ]
+  },
+  "optimizer": {
+    "postgres": "18.1",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": {
+        "table": "orders",
+        "access": "seq"
+      },
+      "steps": [
+        {
+          "join": "hash",
+          "scan": {
+            "table": "order_lines",
+            "access": "seq"
+          }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 70000,
+      "estimatedCost": 21510.5,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "order_lines",
+          "index": null,
+          "estimatedRows": 1000000,
+          "estimatedCost": 16370,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 7000,
+          "estimatedCost": 2390,
+          "children": [
+            {
+              "nodeType": "Seq Scan",
+              "relation": "orders",
+              "index": null,
+              "estimatedRows": 7000,
+              "estimatedCost": 2390,
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 80648,
+    "optimizer": 2100132,
+    "bestPlan": {
+      "first": {
+        "table": "orders",
+        "access": "index",
+        "index": "orders_city_idx"
+      },
+      "steps": [
+        {
+          "join": "indexNestedLoop",
+          "table": "order_lines",
+          "index": "order_lines_order_id_idx"
+        }
+      ]
+    }
+  },
+  "explanation": [
+    "The statistics object orders_place keeps only the four most common pairs of city and country, because its target is 4. Oslo in Sweden is not among them, so PostgreSQL estimates it as if the columns were independent: 20% of the orders are from Oslo and 35% from Sweden, so 7% of 100,000, 7,000 orders. It expected about 70,000 lines, and hashed all 1,000,000.",
+    "The list of pairs was used first, so the dependency city → country was not used at all. It would have said 20,000 orders. Only 12 orders match: the bad import came after ANALYZE, so no statistics know them.",
+    "Reading the 20,000 Oslo orders through the index, and looking up the lines of the 12 that match, touches far fewer rows."
+  ]
+}

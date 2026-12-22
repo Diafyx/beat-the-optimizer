@@ -5,7 +5,9 @@ rows, and a plan costs the sum over its operators. The numbers come from the
 level's true cardinalities ([level-format.md](level-format.md)), never from
 estimates, so the result is exact and the same on every machine.
 [ADR 0002](adr/0002-cost-model-rows-touched.md) records why. Changing a
-constant changes the scores of existing levels and needs a new ADR.
+constant changes the scores of existing levels and needs a new ADR. Statistics
+objects, made with `CREATE STATISTICS`, change PostgreSQL's estimates and never
+a cost ([ADR 0010](adr/0010-show-extended-statistics.md)).
 
 `planCost` in [`src/engine/cost.ts`](../src/engine/cost.ts) implements this
 page, and the worked example below is one of its tests.

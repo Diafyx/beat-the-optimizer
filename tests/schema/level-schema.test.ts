@@ -217,6 +217,113 @@ describe('schema/level.schema.json', () => {
     });
   });
 
+  describe('format 6, for extended statistics', () => {
+    type Json = Record<string, unknown>;
+    type Parts = Json & {
+      tables: (Json & { statistics?: Json[] })[];
+      cardinalities: Json;
+    };
+    const statistics = JSON.parse(
+      readFileSync('tests/fixtures/statistics-level.json', 'utf8'),
+    ) as Parts;
+    const exists = JSON.parse(readFileSync('tests/fixtures/exists-level.json', 'utf8')) as Parts;
+    const changed = (edit: (level: Parts, object: Json) => void, from = statistics): unknown => {
+      const level = structuredClone(from);
+      edit(level, statistics.tables[0]?.statistics?.[0] ?? {});
+      return level;
+    };
+    /** The example's statistics object, changed, on its first table. */
+    const withObject =
+      (change: Json) =>
+      (level: Parts, object: Json): void => {
+        Object.assign(level.tables[0] ?? {}, { statistics: [{ ...object, ...change }] });
+      };
+    const subquery = (level: Parts, object: Json): void => {
+      level['format'] = 6;
+      Object.assign(level.tables[0] ?? {}, {
+        statistics: [{ ...object, columns: ['customer_id', 'name'] }],
+      });
+    };
+
+    it('accepts the hand-written example with extended statistics', () => {
+      expect(validate(statistics), JSON.stringify(validate.errors, null, 2)).toBe(true);
+    });
+
+    it('accepts a subquery in format 6, with its searches', () => {
+      expect(validate(changed(subquery, exists)), JSON.stringify(validate.errors, null, 2)).toBe(
+        true,
+      );
+    });
+
+    it.each<[string, (level: Parts, object: Json) => void, Parts?]>([
+      ['statistics in format 1', withObject({ columns: ['author_id', 'name'] }), example as Parts],
+      ['statistics in format 4', (level) => (level['format'] = 4)],
+      [
+        'statistics in format 4, with a subquery',
+        withObject({ columns: ['customer_id', 'name'] }),
+        exists,
+      ],
+      [
+        'format 6 without statistics',
+        (level) => Reflect.deleteProperty(level.tables[0] ?? {}, 'statistics'),
+      ],
+      [
+        'an empty list of statistics objects',
+        (level) => Object.assign(level.tables[0] ?? {}, { statistics: [] }),
+      ],
+      ['a limit in format 6', (level) => (level['limit'] = 10)],
+      [
+        'a subquery in format 6 without searches',
+        (level, object) => {
+          subquery(level, object);
+          Reflect.deleteProperty(level.cardinalities, 'searches');
+        },
+        exists,
+      ],
+      [
+        'searches in format 6 without a subquery',
+        (level) => (level.cardinalities['searches'] = []),
+      ],
+      [
+        'an index that does not say whether it covers the query',
+        (level) =>
+          Reflect.deleteProperty((level.tables[1]?.['indexes'] as Json[])[0] ?? {}, 'covers'),
+      ],
+      ['a statistics object on one column', withObject({ columns: ['city'] })],
+      ['a statistics object on four columns', withObject({ columns: ['a', 'b', 'c', 'd'] })],
+      ['no kind', withObject({ kinds: [] })],
+      ['the kind ndistinct', withObject({ kinds: ['ndistinct'] })],
+      ['a kind twice', withObject({ kinds: ['mcv', 'mcv'] })],
+      ['a target of 0', withObject({ target: 0 })],
+      ['a target above 10,000', withObject({ target: 10_001 })],
+      ['a fractional target', withObject({ target: 1.5 })],
+      ['a missing target', withObject({ target: undefined })],
+      [
+        'a degree above 1',
+        withObject({ dependencies: [{ from: ['city'], to: 'country', degree: 1.5 }] }),
+      ],
+      [
+        'a dependency from three columns',
+        withObject({ dependencies: [{ from: ['a', 'b', 'c'], to: 'd', degree: 1 }] }),
+      ],
+      [
+        'a share above 1',
+        withObject({ mostCommon: [{ values: ['Oslo', 'NO'], frequency: 1.5, baseFrequency: 0 }] }),
+      ],
+      [
+        'a negative base share',
+        withObject({ mostCommon: [{ values: ['Oslo', 'NO'], frequency: 0, baseFrequency: -0.1 }] }),
+      ],
+      [
+        'a combination with an array as a value',
+        withObject({ mostCommon: [{ values: ['Oslo', ['NO']], frequency: 0, baseFrequency: 0 }] }),
+      ],
+      ['an unknown field', withObject({ ndistinct: [] })],
+    ])('rejects %s', (_, edit, from) => {
+      expect(validate(changed(edit, from))).toBe(false);
+    });
+  });
+
   it('accepts each kind of lock', () => {
     const locks = [
       { kind: 'joinOrder', tables: ['authors', 'books'] },
