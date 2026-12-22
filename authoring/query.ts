@@ -118,9 +118,10 @@ function filterKind(spec: Spec, table: string, column: string): FilterKind | nul
 
 /**
  * A table's indexes as the level file has them. If some index of the level has
- * two columns, or the query has a subquery, each one also says whether it
- * covers the query: whether it has every column of its table that the query
- * uses (ADR 0007, rule 5, and ADR 0008, rule 6).
+ * two columns, the query has a subquery or a table has a statistics object,
+ * each one also says whether it covers the query: whether it has every column
+ * of its table that the query uses (ADR 0007, rule 5, ADR 0008, rule 6, and
+ * ADR 0010, rule 7).
  */
 export function levelIndexes(spec: Spec, { name: table, indexes }: TableSpec): Index[] {
   if (!scoresIndexOnly(spec)) return indexes.map(({ name, column }) => ({ name, column }));

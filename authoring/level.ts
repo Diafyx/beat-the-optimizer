@@ -11,8 +11,8 @@ import { mapExplain } from './explain.ts';
 import { at } from './generate.ts';
 import { levelIndexes, levelSql, subqueryField, tableFilter } from './query.ts';
 import { checkSettings } from './settings.ts';
-import { hasTwoColumnIndex, type Spec } from './spec.ts';
-import { mapStats, type StatsColumn } from './stats.ts';
+import { hasStatistics, hasTwoColumnIndex, type Spec } from './spec.ts';
+import { mapStats, statisticsField, type StatsColumn } from './stats.ts';
 
 /** What authoring read from PostgreSQL, parsed where it is JSON. */
 export interface Measured {
@@ -22,6 +22,8 @@ export interface Measured {
   readonly settings: unknown;
   /** The result of `statsSql(statsColumns(spec))`, or anything if there are none. */
   readonly stats: unknown;
+  /** The result of `EXTENDED_STATS_SQL`, or anything if the spec has no statistics objects. */
+  readonly extendedStats: unknown;
   /** The result of `EXPLAIN (FORMAT JSON)` on `levelSql(spec)`. */
   readonly explain: unknown;
   readonly cardinalities: Cardinalities;
@@ -49,15 +51,17 @@ export function statsColumns({ tables, level }: Spec): StatsColumn[] {
   );
 }
 
-/** The lowest level format that has every part of the query (docs/level-format.md). */
-const formatOf = (spec: Spec): Level['format'] =>
-  spec.level.subqueries !== undefined
+/** The lowest level format that has every part of the level (docs/level-format.md). */
+function formatOf(spec: Spec): Level['format'] {
+  if (hasStatistics(spec)) return 6;
+  return spec.level.subqueries !== undefined
     ? 4
     : hasTwoColumnIndex(spec)
       ? 3
       : spec.level.limit !== undefined
         ? 2
         : 1;
+}
 
 /** The level file for `spec`. Throws if PostgreSQL's settings or the level are wrong. */
 export function writeLevel(spec: Spec, measured: Measured): Level {
@@ -82,7 +86,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
     title: level.title,
     story: level.story,
     sql: levelSql(spec),
-    tables: spec.tables.map(({ name, rows, order, columns }, t) => ({
+    tables: spec.tables.map(({ name, rows, order, columns, statistics }, t) => ({
       name,
       rows,
       ...subqueryField(spec, name),
@@ -93,6 +97,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
         return { name: column.name, type: column.type, stats: stats[i] ?? null };
       }),
       indexes: at(indexes, t),
+      ...statisticsField(measured.extendedStats, columns, statistics),
     })),
     joins: level.joins,
     orderBy: level.orderBy,

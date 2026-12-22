@@ -67,6 +67,7 @@ const measured: Measured = {
       },
     },
   ],
+  extendedStats: null,
   // Any counts will do; each query's length is a stable one.
   cardinalities: measure(query(example), (sql) => sql.length),
 };
@@ -371,31 +372,34 @@ describe('writeLevel with a subquery', () => {
     readFileSync(new URL('fixtures/exists-spec.yaml', import.meta.url), 'utf8'),
   );
 
-  it('writes a format 4 level that starts from the rows the EXISTS made unique', () => {
-    const level = writeLevel(exists, {
-      ...measured,
-      stats: null,
-      cardinalities: levelFrom(datasetOf(exists)).cardinalities,
-      explain: [
-        {
-          Plan: {
-            'Node Type': 'Hash Join',
-            'Join Type': 'Inner',
-            'Plan Rows': 40,
-            'Total Cost': 12.5,
-            Plans: [
-              scan('customers', 50, 4.5),
-              {
-                'Node Type': 'Aggregate',
-                'Plan Rows': 160,
-                'Total Cost': 7.3,
-                Plans: [scan('orders', 300, 5)],
-              },
-            ],
-          },
+  /** A hash join from the rows of orders, made unique. */
+  const fromUnique: Measured = {
+    ...measured,
+    stats: null,
+    cardinalities: levelFrom(datasetOf(exists)).cardinalities,
+    explain: [
+      {
+        Plan: {
+          'Node Type': 'Hash Join',
+          'Join Type': 'Inner',
+          'Plan Rows': 40,
+          'Total Cost': 12.5,
+          Plans: [
+            scan('customers', 50, 4.5),
+            {
+              'Node Type': 'Aggregate',
+              'Plan Rows': 160,
+              'Total Cost': 7.3,
+              Plans: [scan('orders', 300, 5)],
+            },
+          ],
         },
-      ],
-    });
+      },
+    ],
+  };
+
+  it('writes a format 4 level that starts from the rows the EXISTS made unique', () => {
+    const level = writeLevel(exists, fromUnique);
     expect(check(JSON.stringify(level))).toEqual([]);
     expect(level.format).toBe(4);
     expect(level.tables.map(({ subquery }) => subquery)).toEqual([undefined, 'exists']);
@@ -403,6 +407,113 @@ describe('writeLevel with a subquery', () => {
       first: { table: 'orders', access: 'seq' },
       steps: [{ join: 'hash', scan: { table: 'customers', access: 'seq' } }],
     });
+  });
+
+  it('writes a format 6 level when a table also has a statistics object', () => {
+    const object = { name: 'orders_stats', columns: ['status', 'day'], kinds: ['mcv'] as const };
+    const tables = exists.tables.map((table) =>
+      table.name === 'orders' ? { ...table, statistics: [object] } : table,
+    );
+    const columns = [
+      { number: 3, name: 'status' },
+      { number: 4, name: 'day' },
+    ];
+    const level = writeLevel(
+      { ...exists, tables },
+      {
+        ...fromUnique,
+        extendedStats: [{ name: object.name, columns, dependencies: null, mostCommon: null }],
+      },
+    );
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level.format).toBe(6);
+    expect(level.cardinalities.searches).toHaveLength(1);
+  });
+});
+
+describe('writeLevel with statistics objects', () => {
+  const spec = parseSpec(
+    readFileSync(new URL('fixtures/statistics-spec.yaml', import.meta.url), 'utf8'),
+  );
+  /** A column's pg_stats row, with one value in every row. */
+  const column = (name: string) => ({
+    table: 'orders',
+    column: name,
+    nullFraction: 0,
+    distinct: 1,
+    mostCommonValues: ['Oslo'],
+    mostCommonFrequencies: [1],
+    histogram: null,
+    correlation: 1,
+  });
+  /** What PostgreSQL might report: a hash join, and little in each object. */
+  const withObjects: Measured = {
+    ...measured,
+    stats: [column('city'), column('country')],
+    extendedStats: [
+      {
+        name: 'orders_place',
+        columns: [
+          { number: 2, name: 'city' },
+          { number: 3, name: 'country' },
+        ],
+        dependencies: { '2 => 3': 1 },
+        mostCommon: [{ values: ['Stockholm', 'SE'], frequency: 0.25, baseFrequency: 0.0875 }],
+      },
+      {
+        name: 'orders_place_priority',
+        columns: [
+          { number: 2, name: 'city' },
+          { number: 3, name: 'country' },
+          { number: 4, name: 'priority' },
+        ],
+        dependencies: null,
+        mostCommon: null,
+      },
+      {
+        name: 'orders_shipping',
+        columns: [
+          { number: 4, name: 'priority' },
+          { number: 5, name: 'ships_on' },
+        ],
+        dependencies: null,
+        mostCommon: [{ values: ['2', '2026-03-02'], frequency: 0.5, baseFrequency: 0.5 }],
+      },
+    ],
+    explain: [
+      {
+        Plan: {
+          'Node Type': 'Hash Join',
+          'Plan Rows': 300,
+          'Total Cost': 120,
+          Plans: [
+            scan('order_lines', 5500, 90),
+            {
+              'Node Type': 'Hash',
+              'Plan Rows': 60,
+              'Total Cost': 25,
+              Plans: [scan('orders', 60, 25)],
+            },
+          ],
+        },
+      },
+    ],
+    cardinalities: measure(query(spec), (sql) => sql.length),
+  };
+
+  it('writes a format 6 level, with the objects on their table and what each index covers', () => {
+    const level = writeLevel(spec, withObjects);
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level.format).toBe(6);
+    const [orders, lines] = level.tables;
+    expect(orders?.statistics?.map(({ name, target }) => [name, target])).toEqual([
+      ['orders_place', 4],
+      ['orders_shipping', null],
+      ['orders_place_priority', null],
+    ]);
+    expect(orders?.statistics?.[0]?.mostCommon?.[0]?.values).toEqual(['SE', 'Stockholm']);
+    expect(orders?.indexes).toEqual([{ name: 'orders_city_idx', column: 'city', covers: false }]);
+    expect(lines).not.toHaveProperty('statistics');
   });
 });
 

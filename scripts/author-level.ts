@@ -30,9 +30,9 @@ import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
 import { levelSql, query, scoring } from '../authoring/query.ts';
 import { applySettingsSql, checkSettings, showSettingsSql } from '../authoring/settings.ts';
-import { parseSpec, scoresIndexOnly } from '../authoring/spec.ts';
+import { hasStatistics, parseSpec, scoresIndexOnly } from '../authoring/spec.ts';
 import { afterAnalyzeSql, analyzeSql, loadSql } from '../authoring/sql.ts';
-import { statsSql } from '../authoring/stats.ts';
+import { EXTENDED_STATS_SQL, statsSql } from '../authoring/stats.ts';
 import { authoringTargets, retry } from './lib/authoring.ts';
 
 const targets = authoringTargets(
@@ -108,6 +108,7 @@ try {
       version,
       settings,
       stats: columns.length === 0 ? null : json(statsSql(columns)),
+      extendedStats: hasStatistics(spec) ? json(EXTENDED_STATS_SQL) : null,
       explain,
       cardinalities,
     });

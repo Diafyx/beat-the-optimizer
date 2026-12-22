@@ -144,6 +144,34 @@ describe('an index on two columns', () => {
   });
 });
 
+describe('a statistics object', () => {
+  it("is created after its table's indexes, with its own target if it has one", () => {
+    const spec = pairs([{ name: 'visits_day_idx', column: 'day' }]);
+    const tables = spec.tables.map((table) => ({
+      ...table,
+      statistics: [
+        {
+          name: 'visits_place',
+          columns: ['shop', 'day'],
+          kinds: ['dependencies', 'mcv'] as const,
+          target: 4,
+        },
+        { name: 'visits_all', columns: ['id', 'day', 'shop'], kinds: ['mcv'] as const },
+      ],
+    }));
+    const plain = load(spec);
+    expect(load({ ...spec, tables })).toBe(
+      [
+        plain,
+        'CREATE STATISTICS "visits_place" (dependencies, mcv) ON "shop", "day" FROM "visits";\n',
+        'ALTER STATISTICS "visits_place" SET STATISTICS 4;\n',
+        'CREATE STATISTICS "visits_all" (mcv) ON "id", "day", "shop" FROM "visits";\n',
+      ].join(''),
+    );
+    expect(plain).toMatch(/CREATE INDEX "visits_day_idx" ON "visits" \("day"\);\n$/);
+  });
+});
+
 describe('analyzeSql', () => {
   it('runs VACUUM too only when it is asked to', () => {
     expect(analyzeSql(example, false)).toBe('ANALYZE "customers", "orders"');

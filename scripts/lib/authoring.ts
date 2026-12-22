@@ -43,6 +43,12 @@ export const NOT_EXISTS_EXAMPLE: Target = {
   level: 'authoring/fixtures/not-exists-level.json',
 };
 
+/** The example with statistics objects, which a test also works out from its rows. */
+export const STATISTICS_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/statistics-spec.yaml',
+  level: 'authoring/fixtures/statistics-level.json',
+};
+
 /** Every example, in the order they are authored. */
 export const EXAMPLES: readonly Target[] = [
   EXAMPLE,
@@ -51,6 +57,7 @@ export const EXAMPLES: readonly Target[] = [
   TWO_COLUMN_INDEX_EXAMPLE,
   EXISTS_EXAMPLE,
   NOT_EXISTS_EXAMPLE,
+  STATISTICS_EXAMPLE,
 ];
 
 /**

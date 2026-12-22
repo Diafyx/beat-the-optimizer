@@ -1,8 +1,8 @@
 /**
  * Writes a generated dataset as SQL for psql. `load.sql` creates the tables,
- * copies the rows in insert order and then builds the indexes; `analyzeSql`
- * collects the statistics, and `after-analyze.sql` holds the statements the
- * spec runs after that.
+ * copies the rows in insert order, builds the indexes and then creates the
+ * statistics objects; `analyzeSql` collects the statistics, and
+ * `after-analyze.sql` holds the statements the spec runs after that.
  */
 import { at, type TableData } from './generate.ts';
 import type { Dataset, IndexSpec, Value } from './spec.ts';
@@ -64,6 +64,13 @@ function* loadLines(spec: Dataset, tables: readonly TableData[]): Generator<stri
     for (const index of table.indexes) {
       const unique = index.unique === true ? 'UNIQUE ' : '';
       yield `CREATE ${unique}INDEX ${quote(index.name)} ON ${quote(table.name)} (${columnsOf(index).map(quote).join(', ')});\n`;
+    }
+    // ANALYZE builds what each one collects (ADR 0010).
+    for (const { name, columns: on, kinds, target } of table.statistics ?? []) {
+      yield `CREATE STATISTICS ${quote(name)} (${kinds.join(', ')}) ON ${on.map(quote).join(', ')} FROM ${quote(table.name)};\n`;
+      if (target !== undefined) {
+        yield `ALTER STATISTICS ${quote(name)} SET STATISTICS ${String(target)};\n`;
+      }
     }
   }
 }
