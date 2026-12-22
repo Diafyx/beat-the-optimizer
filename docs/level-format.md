@@ -2,11 +2,13 @@
 
 A level is one JSON file. It is the contract between the authoring pipeline,
 which writes it, the engine, which scores plans with it, and the app, which
-shows it. This page describes formats 1 to 4. Format 2 is format 1 plus a
+shows it. This page describes formats 1 to 4 and 6. Format 2 is format 1 plus a
 `LIMIT` ([Queries with LIMIT](#queries-with-limit)), format 3 is format 1
 plus indexes on two columns ([Indexes on two columns](#indexes-on-two-columns)),
-and format 4 is format 3 plus `EXISTS` and `NOT EXISTS`, with or without an index
-on two columns ([EXISTS and NOT EXISTS](#exists-and-not-exists)). The JSON Schema is
+format 4 is format 3 plus `EXISTS` and `NOT EXISTS`, with or without an index
+on two columns ([EXISTS and NOT EXISTS](#exists-and-not-exists)), and format 6
+is format 4 plus statistics objects, with or without a subquery
+([Extended statistics](#extended-statistics)). The JSON Schema is
 [`schema/level.schema.json`](../schema/level.schema.json) (draft 2020-12), and
 [`tests/fixtures/example-level.json`](../tests/fixtures/example-level.json) is
 a hand-written example, and
@@ -28,9 +30,9 @@ decoder:
   (`^[a-z_][a-z0-9_]*$`).
 
 Every object rejects unknown fields. A change that old readers cannot ignore
-raises `format`. A level with no `LIMIT`, no two-column index and no subquery
-stays format 1, byte for byte, so only the levels that use the new fields need a
-reader of a later format.
+raises `format`. A level with no `LIMIT`, no two-column index, no subquery and
+no statistics object stays format 1, byte for byte, so only the levels that use
+the new fields need a reader of a later format.
 
 ## What the player sees and what stays hidden
 
@@ -50,7 +52,7 @@ reads it.
 
 | Field           | Type                       | Meaning                                                                                                                                              |
 | --------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`        | `1`, `2`, `3` or `4`       | Format version: `4` exactly when the query has a subquery; if not, `3` exactly when an index has two columns and `2` exactly when there is a `LIMIT` |
+| `format`        | `1`, `2`, `3`, `4` or `6`  | Format version: `6` exactly when some table has a statistics object; if not, `4` with a subquery, `3` with a two-column index and `2` with a `LIMIT` |
 | `id`            | string                     | Stable slug, such as `one-customer`; never changes after release                                                                                     |
 | `title`         | string                     | Shown as the level's name                                                                                                                            |
 | `story`         | array of strings           | Paragraphs of plain text shown before the puzzle                                                                                                     |
@@ -69,14 +71,15 @@ A **column reference** is `{ "table": "orders", "column": "customer_id" }`.
 
 ### Tables
 
-| Field         | Type                  | Meaning                                                                                                                                |
-| ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`        | name                  | Table name, unique in the level                                                                                                        |
-| `rows`        | integer               | True number of rows                                                                                                                    |
-| `filter`      | string or `null`      | The query's predicates on this table, as SQL, for display                                                                              |
-| `storedOrder` | column name or `null` | The column the rows are physically stored in ascending order of                                                                        |
-| `columns`     | array of columns      | Each with `name`, `type` (the PostgreSQL type name) and `stats`                                                                        |
-| `indexes`     | array of indexes      | Each with a unique `name` and the one `column` it is on (B-tree, ascending); formats 3 and 4 add [two fields](#indexes-on-two-columns) |
+| Field         | Type                  | Meaning                                                                                                                                   |
+| ------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | name                  | Table name, unique in the level                                                                                                           |
+| `rows`        | integer               | True number of rows                                                                                                                       |
+| `filter`      | string or `null`      | The query's predicates on this table, as SQL, for display                                                                                 |
+| `storedOrder` | column name or `null` | The column the rows are physically stored in ascending order of                                                                           |
+| `columns`     | array of columns      | Each with `name`, `type` (the PostgreSQL type name) and `stats`                                                                           |
+| `indexes`     | array of indexes      | Each with a unique `name` and the one `column` it is on (B-tree, ascending); formats 3, 4 and 6 add [two fields](#indexes-on-two-columns) |
+| `statistics`  | array of objects      | Format 6 only: the table's [statistics objects](#extended-statistics), at least one; absent on a table without one                        |
 
 `stats` is `null` when the player is not shown statistics for the column, or
 holds what PostgreSQL's `pg_stats` says after `ANALYZE`:
@@ -278,6 +281,49 @@ When `outer` is only the table of an `EXISTS`, `fetched` counts one lookup for
 each unique value. There is no `lookups` entry when `outer` is only the table of a
 `NOT EXISTS`, because no plan starts there.
 
+### Extended statistics
+
+[ADR 0010](adr/0010-show-extended-statistics.md) decides what a level shows of
+extended statistics, made with `CREATE STATISTICS`. They change PostgreSQL's
+estimates, never a cost, so the cost model has no rule for them. Format 6 adds
+them. It is format 4 with statistics objects: every index has `covers`, an index
+may have two columns, a subquery may read a table, and there is no `LIMIT`.
+`searches` is there exactly when a subquery reads a table.
+[`tests/fixtures/statistics-level.json`](../tests/fixtures/statistics-level.json)
+is a hand-written example.
+
+A table with statistics objects has `statistics`, a list of them. Each object
+is shown to the player, as a column's `stats` are, and holds what PostgreSQL's
+`pg_stats_ext` says after `ANALYZE`:
+
+| Field          | Type                                                       | Meaning                                                                                                                                                                          |
+| -------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`         | name                                                       | The statistics object's name, unique among the level's statistics objects                                                                                                        |
+| `columns`      | array of 2 or 3 column names                               | Its columns, each a column of the table, once                                                                                                                                    |
+| `kinds`        | array of `"dependencies"` and `"mcv"`, one or both         | What it collects (`kinds`)                                                                                                                                                       |
+| `target`       | integer, 1 to 10,000, or `null`                            | Its own statistics target, or `null` for the default, which is 10,000 in every level                                                                                             |
+| `dependencies` | array of `{ from, to, degree }`, or `null`                 | With the kind `dependencies`: how far the one or two `from` columns decide `to`, from 0 to 1 (`dependencies`)                                                                    |
+| `mostCommon`   | array of `{ values, frequency, baseFrequency }`, or `null` | With the kind `mcv`: the most common combinations, with one value for each column, in the order of `columns` (`most_common_vals`, `most_common_freqs`, `most_common_base_freqs`) |
+
+`frequency` is the combination's share of the rows, and `baseFrequency` the
+product of each column's own share of its value, which is what PostgreSQL would
+expect without the object. Values are as in `stats`, and can also be `null` for
+SQL's `NULL`.
+
+```json
+{
+  "name": "orders_place",
+  "columns": ["city", "country"],
+  "kinds": ["dependencies", "mcv"],
+  "target": 4,
+  "dependencies": [{ "from": ["city"], "to": "country", "degree": 1 }],
+  "mostCommon": [
+    { "values": ["Stockholm", "SE"], "frequency": 0.25, "baseFrequency": 0.0875 },
+    { "values": ["Copenhagen", "DK"], "frequency": 0.2, "baseFrequency": 0.07 }
+  ]
+}
+```
+
 ### Optimizer
 
 | Field      | Type         | Meaning                                                                                                                               |
@@ -376,7 +422,7 @@ in `levels/` (or on the files given, as in
    table's rows, its index matches, its filtered rows, the rows of a join, or
    a lookup's `fetched`). Every count is at least 1, since the stop's own row
    is among the rows it counts. The last row count is the limit.
-10. In formats 3 and 4, `covers` is false if a join predicate or the `ORDER BY` uses
+10. In formats 3, 4 and 6, `covers` is false if a join predicate or the `ORDER BY` uses
     another column of the table, and `second.filters` are `null` on a table
     without a filter. `visits` is there exactly when the index covers the query,
     and `skip` exactly when the scan skips. `visits` is at most the rows read,
@@ -390,6 +436,13 @@ in `levels/` (or on the files given, as in
     never adds rows to a join. With `L` outer rows, `m` of them with a match, and
     `R` filtered rows, `compared` is from `m + (L − m) × R` to `L × R`, and
     `fetched` is at least `m`.
+12. A statistics object's columns are columns of its table, each once, and its
+    name is unique among the level's statistics objects. `kinds` has
+    `dependencies` exactly when `dependencies` is a list, and `mcv` exactly when
+    `mostCommon` is one. A dependency is between columns of the object, and its
+    `to` is not among its `from`. Each combination has one value for each
+    column, and their `frequency` values add up to at most 1. There are at most
+    as many combinations as `target`, or 10,000 when it is `null`.
 
 Rule 6 needs rules 1 to 5, so validation recomputes the costs only when they
 pass.
