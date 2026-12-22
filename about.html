@@ -97,8 +97,10 @@
         </li>
         <li>
           It is loaded into PostgreSQL 18 and analysed, with a statistics target large enough to
-          read every row. Some levels then change data after <code>ANALYZE</code>, as happens
-          between statistics runs on a real database.
+          read every row. Some levels create extended statistics before <code>ANALYZE</code>, which
+          cover two or three columns together, and show them under the table. Some levels then
+          change data after <code>ANALYZE</code>, as happens between statistics runs on a real
+          database.
         </li>
         <li>
           Parallel workers and JIT are off, and every cost setting is PostgreSQL's default, so the

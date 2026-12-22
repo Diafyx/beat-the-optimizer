@@ -7,11 +7,13 @@ import {
   LIMIT_LEVEL,
   NOT_EXISTS_LEVEL,
   STAR_LEVEL,
+  STATISTICS_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
   playToReview,
   serveLevel,
   test,
+  withLongStatistics,
 } from './fixtures.ts';
 
 // The accessibility gate: no serious or critical axe violations against
@@ -113,6 +115,14 @@ test.describe('accessibility @a11y', () => {
         ).toBe(false);
       });
     }
+
+    test(`a level with extended statistics at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await serveLevel(page, STATISTICS_LEVEL, 'needle', withLongStatistics);
+      await checkLevel(page, testInfo, 'needle', 'statistics', colorScheme);
+    });
 
     test(`a level with two-column indexes at phone width in the ${colorScheme} theme has no serious or critical violations`, async ({
       page,

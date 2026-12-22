@@ -1,10 +1,10 @@
 /** How the app writes numbers and values. */
-import type { Scalar } from '../engine/index.ts';
+import type { CombinationValue } from '../engine/index.ts';
 
 const counts = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const shares = new Intl.NumberFormat('en-US', { style: 'percent', maximumSignificantDigits: 3 });
 const ratios = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const correlations = new Intl.NumberFormat('en-US', {
+const twoDecimals = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
@@ -19,8 +19,13 @@ export const formatShare = (fraction: number): string => shares.format(fraction)
 export const formatRatio = (ratio: number): string => `${ratios.format(ratio)}×`;
 
 /** A correlation, to two decimals. */
-export const formatCorrelation = (value: number): string => correlations.format(value);
+export const formatCorrelation = (value: number): string => twoDecimals.format(value);
 
-/** A value as SQL writes it: strings quoted, numbers and booleans as they are. */
-export const formatValue = (value: Scalar): string =>
-  typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
+/** How far some columns decide another, from 0 to 1, to two decimals. */
+export const formatDegree = (degree: number): string => twoDecimals.format(degree);
+
+/** A value as SQL writes it: strings quoted, `NULL`, numbers and booleans as they are. */
+export const formatValue = (value: CombinationValue): string => {
+  if (value === null) return 'NULL';
+  return typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
+};

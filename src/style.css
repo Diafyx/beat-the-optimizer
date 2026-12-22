@@ -325,10 +325,29 @@ footer.site {
   text-align: left;
 }
 
+.stats td + td,
+.stats th + th {
+  text-align: right;
+}
+
 .stats td:last-child,
 .stats th:last-child {
-  text-align: right;
   padding-right: 0;
+}
+
+/* On a phone, the combinations get the room before the two shares, so a value
+   breaks inside a word only when it is long. */
+@media not all and (min-width: 40rem) {
+  .stats th:nth-last-child(3) {
+    width: 45%;
+  }
+}
+
+/* A sentence in a caption reads as text, not as a label. */
+.stats caption p {
+  font: 400 1rem/1.5 var(--body);
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .message {

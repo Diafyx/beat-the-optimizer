@@ -4,11 +4,13 @@ import {
   LIMIT_LEVEL,
   NOT_EXISTS_LEVEL,
   STAR_LEVEL,
+  STATISTICS_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
   playToReview,
   serveLevel,
   test,
+  withLongStatistics,
 } from './fixtures.ts';
 
 const levels = readdirSync('levels')
@@ -223,6 +225,39 @@ test.describe('plan builder', () => {
     await expect(page.locator('.operators')).toContainText(
       'Index nested loop anti-join with orders, index-only',
     );
+    expect(await wide()).toBe(false);
+  });
+
+  test('shows extended statistics and plays the level, 320 px wide', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, STATISTICS_LEVEL, 'needle', withLongStatistics);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Oslo, Sweden');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The tables' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Statistics on city and country together' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('When city is known, country follows in 100% of rows.'),
+    ).toBeVisible();
+    const lists = page.getByRole('table', { name: /^Most common combinations/ });
+    await expect(lists).toHaveCount(1);
+    await expect(lists.getByRole('row').nth(1)).toHaveText("'Stockholm', 'SE'25%8.75%");
+    expect(await wide()).toBe(false);
+    // A list of more than ten starts closed.
+    await page.getByText('The 12 most common combinations, which cover 96% of the rows').click();
+    await expect(lists).toHaveCount(2);
+    await expect(lists.last().getByRole('row').nth(2)).toHaveText('NULL, NULL, NULL8%0.000123%');
+    expect(await wide()).toBe(false);
+    // Nothing is cut off inside a card either.
+    expect(
+      await page
+        .locator('.table, .stats, .stats table')
+        .evaluateAll((all) => all.filter((box) => box.scrollWidth > box.clientWidth).length),
+    ).toBe(0);
+    await playToReview(page);
     expect(await wide()).toBe(false);
   });
 

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Level, Lock } from '../engine/index.ts';
+import type { Level, Lock, StatisticsObject } from '../engine/index.ts';
 import { LEVEL_IDS, loadLevel } from '../levels.ts';
 import { renderLevel } from './level-view.ts';
 import { renderPlanBuilder } from './plan-builder.ts';
@@ -15,6 +15,9 @@ const limited = JSON.parse(readFileSync('authoring/fixtures/limit-level.json', '
 const twoColumns = JSON.parse(
   readFileSync('authoring/fixtures/two-column-index-level.json', 'utf8'),
 ) as Level;
+
+/** The hand-written example with extended statistics, from ADR 0010. */
+const placed = JSON.parse(readFileSync('tests/fixtures/statistics-level.json', 'utf8')) as Level;
 
 const text = (element: HTMLElement): string => element.textContent.replace(/\s+/g, ' ');
 
@@ -74,6 +77,127 @@ describe('renderLevel', () => {
     ]);
     expect(country?.querySelector('caption')?.textContent).toBe('Most common values');
     expect(text(must(country))).not.toContain('ranges');
+  });
+
+  describe('with extended statistics (ADR 0010)', () => {
+    const [orders] = placed.tables;
+    const object = must(orders?.statistics?.[0]);
+    /** The panels of `orders` when it has these statistics objects. */
+    const panels = (...statistics: StatisticsObject[]): HTMLElement[] =>
+      [
+        ...renderLevel({
+          ...placed,
+          tables: [{ ...must(orders), statistics }],
+        }).querySelectorAll<HTMLElement>('.stats'),
+      ].slice(2);
+    const panel = (change: Partial<StatisticsObject>): HTMLElement =>
+      must(panels({ ...object, ...change })[0]);
+    const cells = (element: HTMLElement, row: string): string[][] =>
+      [...element.querySelectorAll(row)].map((tr) =>
+        [...tr.children].map((cell) => cell.textContent),
+      );
+    const pairs = (count: number): NonNullable<StatisticsObject['mostCommon']> =>
+      Array.from({ length: count }, (_, i) => ({
+        values: [`City ${String(i)}`, 'NO'],
+        frequency: 0.08,
+        baseFrequency: 0.02,
+      }));
+
+    it('shows them after the column statistics of their table only', () => {
+      const view = renderLevel(placed);
+      expect(headings(view, 'h5')).toEqual([
+        'Statistics on city',
+        'Statistics on country',
+        'Statistics on city and country together',
+      ]);
+      const lines = must(view.querySelector('[aria-labelledby="table-order_lines"]'));
+      expect(lines.querySelector('.stats')).toBeNull();
+    });
+
+    it('shows the name, the kinds, the target, the dependencies and the combinations', () => {
+      const shown = panel({});
+      expect([...shown.querySelectorAll('dt, dd')].map((item) => item.textContent)).toEqual([
+        'Extended statistics',
+        'orders_place',
+        'Kinds',
+        'dependencies, mcv',
+        'Statistics target',
+        '4',
+      ]);
+      expect(text(shown)).toContain('The target is the most combinations the list below can hold.');
+      expect([...shown.querySelectorAll<HTMLElement>('li')].map(text)).toEqual([
+        'When city is known, country follows in 100% of rows.Degree 1.00',
+      ]);
+      expect(shown.querySelector('caption')?.textContent).toBe(
+        'Most common combinations (mcv)The base share is what PostgreSQL would assume without this list: the share of each value on its own, multiplied together.',
+      );
+      expect(cells(shown, 'thead tr')).toEqual([['city, country', 'Share of rows', 'Base share']]);
+      expect(cells(shown, 'tbody tr')).toEqual([
+        ["'Stockholm', 'SE'", '25%', '8.75%'],
+        ["'Copenhagen', 'DK'", '20%', '7%'],
+        ["'Oslo', 'NO'", '20%', '6%'],
+        ["'Aarhus', 'DK'", '15%', '5.25%'],
+      ]);
+      expect(shown.querySelector('details')).toBeNull();
+    });
+
+    it('shows three columns, with NULL as SQL writes it', () => {
+      const shown = panel({
+        columns: ['city', 'country', 'currency'],
+        dependencies: [
+          { from: ['city'], to: 'country', degree: 0.9 },
+          { from: ['city', 'currency'], to: 'country', degree: 0.955 },
+        ],
+        mostCommon: [{ values: [null, 'NULL', 7], frequency: 0.5, baseFrequency: 0.125 }],
+      });
+      expect(headings(shown, 'h5')).toEqual(['Statistics on city, country and currency together']);
+      expect([...shown.querySelectorAll<HTMLElement>('li')].map(text)).toEqual([
+        'When city is known, country follows in 90% of rows.Degree 0.90',
+        'When city and currency are known, country follows in 95.5% of rows.Degree 0.96',
+      ]);
+      expect(cells(shown, 'tr')).toEqual([
+        ['city, country, currency', 'Share of rows', 'Base share'],
+        ["NULL, 'NULL', 7", '50%', '12.5%'],
+      ]);
+    });
+
+    it('shows one kind only', () => {
+      const dependencies = panel({ kinds: ['dependencies'], mostCommon: null });
+      expect(text(dependencies)).toContain('Kindsdependencies');
+      expect(text(dependencies)).toContain('Statistics target4');
+      // No list, so nothing about its size.
+      expect(text(dependencies)).not.toContain('combinations');
+      expect(dependencies.querySelector('table')).toBeNull();
+
+      const list = panel({ kinds: ['mcv'], dependencies: null, target: null });
+      expect(text(list)).toContain('Kindsmcv');
+      expect(text(list)).not.toContain('target');
+      expect(list.querySelector('ul')).toBeNull();
+      expect(list.querySelectorAll('tbody tr')).toHaveLength(4);
+    });
+
+    it('says when no column decides another', () => {
+      const shown = panel({ dependencies: [] });
+      expect(text(shown)).toContain('How far columns decide each other (dependencies)None.');
+    });
+
+    it('starts a list of more than ten combinations closed, under its size', () => {
+      expect(panel({ target: null, mostCommon: pairs(10) }).querySelector('details')).toBeNull();
+      const long = must(panel({ target: null, mostCommon: pairs(11) }).querySelector('details'));
+      expect(long.open).toBe(false);
+      expect(long.querySelector('summary')?.textContent).toBe(
+        'The 11 most common combinations, which cover 88% of the rows',
+      );
+      expect(long.querySelectorAll('tbody tr')).toHaveLength(11);
+    });
+
+    it('shows each object of a table', () => {
+      const shown = panels(object, { ...object, name: 'orders_again' });
+      expect(shown.map((one) => one.querySelector('dd')?.textContent)).toEqual([
+        'orders_place',
+        'orders_again',
+      ]);
+    });
   });
 
   it('shows the joins and the order of the result', () => {
@@ -233,6 +357,7 @@ describe('renderLevel', () => {
       ...(await Promise.all(LEVEL_IDS.map(async (id) => must(await loadLevel(id))))),
       limited,
       twoColumns,
+      placed,
     ];
     for (const level of levels) {
       const hidden = ['cardinalities', 'optimizer', 'costs', 'explanation'];
