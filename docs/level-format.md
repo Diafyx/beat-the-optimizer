@@ -290,7 +290,9 @@ them. It is format 4 with statistics objects: every index has `covers`, an index
 may have two columns, a subquery may read a table, and there is no `LIMIT`.
 `searches` is there exactly when a subquery reads a table.
 [`tests/fixtures/statistics-level.json`](../tests/fixtures/statistics-level.json)
-is a hand-written example.
+is a hand-written example, and
+[`authoring/fixtures/statistics-level.json`](../authoring/fixtures/statistics-level.json)
+an authored one.
 
 A table with statistics objects has `statistics`, a list of them. Each object
 is shown to the player, as a column's `stats` are, and holds what PostgreSQL's

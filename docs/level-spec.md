@@ -280,7 +280,8 @@ stops on the generated rows too, and compares them with the ones PostgreSQL
 measured in `limit-level.json`. `two-column-index-spec.yaml` has indexes on two
 columns, `exists-spec.yaml` an `EXISTS` and `not-exists-spec.yaml` a
 `NOT EXISTS`, and unit tests compare their counts in the same way.
-`statistics-spec.yaml` has statistics objects.
+`statistics-spec.yaml` has statistics objects, and a unit test works them out
+again from the generated rows.
 `star-spec.yaml` has four tables. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
