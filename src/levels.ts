@@ -69,6 +69,67 @@ export const LEVEL_IDS = [
   'closed-accounts',
 ] as const;
 
+/** Puzzles #1 to #50 played the first 50 levels of `LEVEL_IDS`, in order. */
+export const FIRST_ROUND = 50;
+
+/** A level added after the first round, and the puzzle that first plays it. */
+export interface AddedLevel {
+  readonly level: string;
+  readonly puzzle: number;
+}
+
+/**
+ * The levels after the first 50 of `LEVEL_IDS`, in the same order. Each
+ * puzzle is a day after the pull request that adds the level is deployed, so
+ * no puzzle a player may already have seen changes.
+ */
+export const ADDED_LEVELS: readonly AddedLevel[] = [];
+
+/**
+ * The levels the other days rerun after the first round, in order, then again
+ * from the start. It holds the first-round levels where PostgreSQL's plan
+ * costs at least twice the best plan, strongest first, and changes the lesson
+ * from one day to the next. Levels under 2× stay playable in practice.
+ * Changing this list changes reruns already on the calendar, including
+ * today's, so it needs its own issue.
+ */
+export const RERUN_ORDER = [
+  'hash-first',
+  'in-cents',
+  'keep-the-order',
+  'the-error-grows',
+  'never-together',
+  'wrong-way-round',
+  'new-market',
+  'start-inside',
+  'two-guesses',
+  'start-in-the-middle',
+  'a-small-country',
+  'goes-together',
+  'nothing-to-find',
+  'too-many-to-skip',
+  'closed-accounts',
+  'in-any-case',
+  'country-and-city',
+  'books-in-kronur',
+  'still-pending',
+  'big-table-first',
+  'in-the-archive',
+  'already-sorted',
+  'sixty-resellers',
+  'smallest-first',
+  'every-order-every-ticket',
+  'ten-of-many',
+  'last-nights-migration',
+  'from-the-far-end',
+  'not-only-the-index',
+  'one-is-enough',
+  'touched-last-night',
+  'flagged-overnight',
+  'refunds-first',
+  'belt-and-braces',
+] as const;
+
 export type LevelLoader = () => Promise<Level>;
 
 const files = import.meta.glob<Level>('../levels/*.json', { import: 'default' });
