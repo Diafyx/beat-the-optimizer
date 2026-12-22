@@ -1,9 +1,9 @@
-import { readdirSync } from 'node:fs';
 import { KEY } from '../src/progress.ts';
 import { LAUNCH_NOON, expect, test } from './fixtures.ts';
 
-// The rotation has every level once, so the day after it is the first rerun.
-const rotation = readdirSync('levels').filter((name) => name.endsWith('.json')).length;
+// Puzzles #1 to #50 play every level once, so puzzle #51 is the first rerun:
+// the strongest level, first played as puzzle #36 (src/levels.ts).
+const firstRound = 50;
 
 const dayAfter = (days: number): Date => new Date(LAUNCH_NOON.getTime() + days * 86_400_000);
 
@@ -16,14 +16,14 @@ test.describe('daily puzzle', () => {
   });
 
   test('says when today’s puzzle is a rerun', async ({ page }) => {
-    await page.clock.setFixedTime(dayAfter(rotation - 1));
+    await page.clock.setFixedTime(dayAfter(firstRound - 1));
     await page.goto('/');
     await expect(page.getByRole('heading', { level: 2 })).toBeVisible();
     await expect(page.getByText(/^A rerun of puzzle/)).toHaveCount(0);
-    await page.clock.setFixedTime(dayAfter(rotation));
+    await page.clock.setFixedTime(dayAfter(firstRound));
     await page.reload();
-    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Needle');
-    await expect(page.getByText('A rerun of puzzle #1.')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Hash first');
+    await expect(page.getByText('A rerun of puzzle #36.')).toBeVisible();
   });
 
   test('keeps the runs and the streak across a reload', async ({ page }) => {

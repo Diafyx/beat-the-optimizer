@@ -58,9 +58,10 @@ headers.
   and no runtime dependencies; 100% line and branch coverage.
 - `src/`: the web app, in TypeScript with no framework: `src/ui/` builds the
   DOM with `el()` from `src/ui/dom.ts`, and `src/levels.ts` lists the levels in
-  play order. It uses the engine only through `src/engine/index.ts` (ESLint
+  play order, the rerun order, and the first puzzle of each level added after
+  puzzle #50. It uses the engine only through `src/engine/index.ts` (ESLint
   enforces it). Today's puzzle comes from `src/daily.ts` (launch date and
-  rotation); `?level=<id>` opens a level for practice. Progress is in
+  schedule); `?level=<id>` opens a level for practice. Progress is in
   localStorage through `src/progress.ts`, which works without storage.
   `src/analytics.ts` sends the anonymous visit and return counts, and
   `privacy.html` (`/privacy`) says what is stored and sent. `about.html`

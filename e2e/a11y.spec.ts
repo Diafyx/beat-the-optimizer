@@ -153,9 +153,10 @@ test.describe('accessibility @a11y', () => {
       page,
     }, testInfo) => {
       await page.emulateMedia({ colorScheme });
-      await page.clock.setFixedTime(new Date(LAUNCH_NOON.getTime() + levels.length * 86_400_000));
+      // Puzzle #51, the first rerun, after the 50 puzzles of the first round.
+      await page.clock.setFixedTime(new Date(LAUNCH_NOON.getTime() + 50 * 86_400_000));
       await page.goto('/');
-      await expect(page.getByText('A rerun of puzzle #1.')).toBeVisible();
+      await expect(page.getByText('A rerun of puzzle #36.')).toBeVisible();
       expect(await blockingViolations(page, testInfo, `rerun-${colorScheme}`)).toEqual([]);
     });
   }

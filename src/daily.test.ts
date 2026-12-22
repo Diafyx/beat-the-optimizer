@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { LAUNCH_DATE, ROTATION, dailyPuzzle, daysBetween, localDate } from './daily.ts';
-import { LEVEL_IDS } from './levels.ts';
+import {
+  LAUNCH_DATE,
+  SCHEDULE,
+  dailyPuzzle,
+  daysBetween,
+  localDate,
+  puzzleLevel,
+  type Schedule,
+} from './daily.ts';
+import { FIRST_ROUND, LEVEL_IDS, RERUN_ORDER } from './levels.ts';
 
 // New York changes the clocks on 8 March and 1 November 2026, so those days
 // have 23 and 25 hours. Node applies a change of TZ at once.
@@ -49,34 +57,76 @@ describe('dailyPuzzle', () => {
     expect(dailyPuzzle(at(y, m, d - 30)).number).toBe(1);
   });
 
-  it('says which puzzle a day repeats, once the levels run out (#135)', () => {
-    const rotation = LEVEL_IDS.slice(0, 23);
-    const on = (month: number, d: number) => dailyPuzzle(at(2026, month, d), LAUNCH_DATE, rotation);
+  it('says which puzzle a day repeats, once the first round is over (#135)', () => {
+    const schedule: Schedule = {
+      firstRound: LEVEL_IDS.slice(0, 23),
+      added: [],
+      reruns: ['said-twice', 'needle'],
+    };
+    const on = (month: number, d: number) => dailyPuzzle(at(2026, month, d), LAUNCH_DATE, schedule);
     expect(on(11, 23)).toMatchObject({ number: 1, rerunOf: null });
     expect(on(12, 15)).toMatchObject({ number: 23, level: 'said-twice', rerunOf: null });
-    expect(on(12, 16)).toMatchObject({ number: 24, level: 'needle', rerunOf: 1 });
-    expect(on(12, 17)).toMatchObject({ number: 25, level: 'read-the-stats', rerunOf: 2 });
-    // Two rotations on: puzzle #47, on 8 January 2027, is still a rerun of #1.
-    expect(on(12, 16 + 23)).toMatchObject({ number: 47, date: '2027-01-08', rerunOf: 1 });
+    expect(on(12, 16)).toMatchObject({ number: 24, level: 'said-twice', rerunOf: 23 });
+    expect(on(12, 17)).toMatchObject({ number: 25, level: 'needle', rerunOf: 1 });
+    expect(on(12, 18)).toMatchObject({ number: 26, level: 'said-twice', rerunOf: 23 });
   });
 
-  it('has no rerun while every level is new', () => {
-    const last = dailyPuzzle(at(2026, 11, 22 + LEVEL_IDS.length));
-    expect(last).toMatchObject({ number: LEVEL_IDS.length, rerunOf: null });
-    expect(dailyPuzzle(at(2026, 11, 23 + LEVEL_IDS.length))).toMatchObject({
-      number: LEVEL_IDS.length + 1,
-      level: 'needle',
-      rerunOf: 1,
+  it('has no rerun while every level is new, then reruns the strongest first', () => {
+    expect(dailyPuzzle(at(2027, 1, 11))).toMatchObject({
+      number: FIRST_ROUND,
+      level: 'closed-accounts',
+      rerunOf: null,
     });
+    expect(dailyPuzzle(at(2027, 1, 12))).toEqual({
+      number: 51,
+      date: '2027-01-12',
+      level: 'hash-first',
+      rerunOf: 36,
+    });
+    expect(dailyPuzzle(at(2027, 1, 13))).toMatchObject({ level: 'in-cents', rerunOf: 29 });
   });
 
-  it('goes through the levels in order, then starts again', () => {
-    const days = Array.from({ length: 2 * LEVEL_IDS.length + 1 }, (_, i) =>
-      dailyPuzzle(at(2026, 11, 23 + i)),
-    );
+  it('goes through the first round in order, then the reruns, then the reruns again', () => {
+    const count = FIRST_ROUND + 2 * RERUN_ORDER.length + 1;
+    const days = Array.from({ length: count }, (_, i) => dailyPuzzle(at(2026, 11, 23 + i)));
     expect(days.map(({ number }) => number)).toEqual(days.map((_, i) => i + 1));
-    expect(days.map(({ level }) => level)).toEqual([...LEVEL_IDS, ...LEVEL_IDS, LEVEL_IDS[0]]);
-    expect(ROTATION).toEqual(LEVEL_IDS);
+    expect(days.map(({ level }) => level)).toEqual([
+      ...LEVEL_IDS.slice(0, FIRST_ROUND),
+      ...RERUN_ORDER,
+      ...RERUN_ORDER,
+      RERUN_ORDER[0],
+    ]);
+    for (const { level, rerunOf } of days.slice(FIRST_ROUND)) {
+      expect(rerunOf).toBe(LEVEL_IDS.indexOf(level as (typeof LEVEL_IDS)[number]) + 1);
+    }
+  });
+
+  it('plays an added level on its puzzle, and changes no puzzle before it', () => {
+    const added: Schedule = { ...SCHEDULE, added: [{ level: 'group-by', puzzle: 60 }] };
+    for (let number = 1; number < 60; number++) {
+      expect(puzzleLevel(number, added)).toEqual(puzzleLevel(number, SCHEDULE));
+    }
+    expect(puzzleLevel(60, added)).toEqual({ level: 'group-by', rerunOf: null });
+    // The reruns carry on where they stopped: puzzle #61 is the tenth rerun.
+    expect(puzzleLevel(61, added)).toEqual(puzzleLevel(60, SCHEDULE));
+    expect(puzzleLevel(61, added).level).toBe(RERUN_ORDER[9]);
+  });
+
+  it('names the puzzle that first played an added level, when it is rerun', () => {
+    const schedule: Schedule = {
+      firstRound: ['needle'],
+      added: [{ level: 'group-by', puzzle: 3 }],
+      reruns: ['needle', 'unlisted', 'group-by'],
+    };
+    expect([1, 2, 3, 4, 5, 6].map((number) => puzzleLevel(number, schedule))).toEqual([
+      { level: 'needle', rerunOf: null },
+      { level: 'needle', rerunOf: 1 },
+      { level: 'group-by', rerunOf: null },
+      // A level in no round has no first puzzle to name.
+      { level: 'unlisted', rerunOf: null },
+      { level: 'group-by', rerunOf: 3 },
+      { level: 'needle', rerunOf: 1 },
+    ]);
   });
 
   it('keeps the levels of puzzles already played when levels are added (#122, #124, #128, #132, #133, #141, #146, #178, #151, #155)', () => {
