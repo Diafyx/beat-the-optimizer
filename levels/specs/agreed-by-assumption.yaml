@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1057
+tables:
+  # The city decides the country in every order until the update below.
+  - name: orders
+    rows: 100000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: city
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: Paris, weight: 22 }
+            - { value: Berlin, weight: 20 }
+            - { value: Hamburg, weight: 14 }
+            - { value: Lyon, weight: 12 }
+            - { value: Madrid, weight: 8 }
+            - { value: Copenhagen, weight: 6 }
+            - { value: Oslo, weight: 4 }
+            - { value: Aarhus, weight: 4 }
+            - { value: Seville, weight: 3 }
+            - { value: Stockholm, weight: 3 }
+            - { value: Gothenburg, weight: 2 }
+            - { value: Bergen, weight: 2 }
+      - name: country
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Paris, to: FR }
+            - { from: Berlin, to: DE }
+            - { from: Hamburg, to: DE }
+            - { from: Lyon, to: FR }
+            - { from: Madrid, to: ES }
+            - { from: Copenhagen, to: DK }
+            - { from: Oslo, to: 'NO' }
+            - { from: Aarhus, to: DK }
+            - { from: Seville, to: ES }
+            - { from: Stockholm, to: SE }
+            - { from: Gothenburg, to: SE }
+            - { from: Bergen, to: 'NO' }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_city_idx, column: city }
+    statistics:
+      - { name: orders_place, columns: [city, country], kinds: [dependencies] }
+  # Ten lines an order.
+  - name: order_lines
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: line_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+      - name: item
+        type: text
+        values: { kind: label, prefix: 'item ' }
+    indexes:
+      - { name: order_lines_order_id_idx, column: order_id }
+# 12 of the first 300 orders are from Oslo.
+afterAnalyze:
+  - UPDATE orders SET country = 'SE' WHERE city = 'Oslo' AND order_id <= 300
+level:
+  id: agreed-by-assumption
+  title: Agreed by assumption
+  story:
+    - 'Last night an import gave 12 Oslo orders the country code of Sweden. Support wants every line of those orders, to correct the invoices.'
+    - 'There are 100,000 orders from twelve cities, about ten lines each, both in no particular order. A statistics object, orders_place, tells PostgreSQL that the city decides the country.'
+  select:
+    - { table: orders, column: order_id }
+    - { table: order_lines, column: item }
+  filters:
+    - { table: orders, column: city, op: '=', value: Oslo }
+    - { table: orders, column: country, op: '=', value: SE }
+  joins:
+    - left: { table: orders, column: order_id }
+      right: { table: order_lines, column: order_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: orders, column: city }
+    - { table: orders, column: country }
+  explanation:
+    - Written after the authoring run, from what PostgreSQL estimated.

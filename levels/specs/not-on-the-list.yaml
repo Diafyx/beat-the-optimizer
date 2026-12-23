@@ -1,0 +1,319 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1059
+tables:
+  # 120 depots, two in each district. Depots 1 to 100 have 7,650 parcels each
+  # and depots 101 to 120 have 6,750, so a list of 100 pairs holds exactly the
+  # bigger depots.
+  - name: parcels
+    rows: 900000
+    order: depot
+    columns:
+      - name: parcel_id
+        type: integer
+        values: { kind: sequence }
+      - name: depot
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 0.85 }
+            - { value: 2, weight: 0.85 }
+            - { value: 3, weight: 0.85 }
+            - { value: 4, weight: 0.85 }
+            - { value: 5, weight: 0.85 }
+            - { value: 6, weight: 0.85 }
+            - { value: 7, weight: 0.85 }
+            - { value: 8, weight: 0.85 }
+            - { value: 9, weight: 0.85 }
+            - { value: 10, weight: 0.85 }
+            - { value: 11, weight: 0.85 }
+            - { value: 12, weight: 0.85 }
+            - { value: 13, weight: 0.85 }
+            - { value: 14, weight: 0.85 }
+            - { value: 15, weight: 0.85 }
+            - { value: 16, weight: 0.85 }
+            - { value: 17, weight: 0.85 }
+            - { value: 18, weight: 0.85 }
+            - { value: 19, weight: 0.85 }
+            - { value: 20, weight: 0.85 }
+            - { value: 21, weight: 0.85 }
+            - { value: 22, weight: 0.85 }
+            - { value: 23, weight: 0.85 }
+            - { value: 24, weight: 0.85 }
+            - { value: 25, weight: 0.85 }
+            - { value: 26, weight: 0.85 }
+            - { value: 27, weight: 0.85 }
+            - { value: 28, weight: 0.85 }
+            - { value: 29, weight: 0.85 }
+            - { value: 30, weight: 0.85 }
+            - { value: 31, weight: 0.85 }
+            - { value: 32, weight: 0.85 }
+            - { value: 33, weight: 0.85 }
+            - { value: 34, weight: 0.85 }
+            - { value: 35, weight: 0.85 }
+            - { value: 36, weight: 0.85 }
+            - { value: 37, weight: 0.85 }
+            - { value: 38, weight: 0.85 }
+            - { value: 39, weight: 0.85 }
+            - { value: 40, weight: 0.85 }
+            - { value: 41, weight: 0.85 }
+            - { value: 42, weight: 0.85 }
+            - { value: 43, weight: 0.85 }
+            - { value: 44, weight: 0.85 }
+            - { value: 45, weight: 0.85 }
+            - { value: 46, weight: 0.85 }
+            - { value: 47, weight: 0.85 }
+            - { value: 48, weight: 0.85 }
+            - { value: 49, weight: 0.85 }
+            - { value: 50, weight: 0.85 }
+            - { value: 51, weight: 0.85 }
+            - { value: 52, weight: 0.85 }
+            - { value: 53, weight: 0.85 }
+            - { value: 54, weight: 0.85 }
+            - { value: 55, weight: 0.85 }
+            - { value: 56, weight: 0.85 }
+            - { value: 57, weight: 0.85 }
+            - { value: 58, weight: 0.85 }
+            - { value: 59, weight: 0.85 }
+            - { value: 60, weight: 0.85 }
+            - { value: 61, weight: 0.85 }
+            - { value: 62, weight: 0.85 }
+            - { value: 63, weight: 0.85 }
+            - { value: 64, weight: 0.85 }
+            - { value: 65, weight: 0.85 }
+            - { value: 66, weight: 0.85 }
+            - { value: 67, weight: 0.85 }
+            - { value: 68, weight: 0.85 }
+            - { value: 69, weight: 0.85 }
+            - { value: 70, weight: 0.85 }
+            - { value: 71, weight: 0.85 }
+            - { value: 72, weight: 0.85 }
+            - { value: 73, weight: 0.85 }
+            - { value: 74, weight: 0.85 }
+            - { value: 75, weight: 0.85 }
+            - { value: 76, weight: 0.85 }
+            - { value: 77, weight: 0.85 }
+            - { value: 78, weight: 0.85 }
+            - { value: 79, weight: 0.85 }
+            - { value: 80, weight: 0.85 }
+            - { value: 81, weight: 0.85 }
+            - { value: 82, weight: 0.85 }
+            - { value: 83, weight: 0.85 }
+            - { value: 84, weight: 0.85 }
+            - { value: 85, weight: 0.85 }
+            - { value: 86, weight: 0.85 }
+            - { value: 87, weight: 0.85 }
+            - { value: 88, weight: 0.85 }
+            - { value: 89, weight: 0.85 }
+            - { value: 90, weight: 0.85 }
+            - { value: 91, weight: 0.85 }
+            - { value: 92, weight: 0.85 }
+            - { value: 93, weight: 0.85 }
+            - { value: 94, weight: 0.85 }
+            - { value: 95, weight: 0.85 }
+            - { value: 96, weight: 0.85 }
+            - { value: 97, weight: 0.85 }
+            - { value: 98, weight: 0.85 }
+            - { value: 99, weight: 0.85 }
+            - { value: 100, weight: 0.85 }
+            - { value: 101, weight: 0.75 }
+            - { value: 102, weight: 0.75 }
+            - { value: 103, weight: 0.75 }
+            - { value: 104, weight: 0.75 }
+            - { value: 105, weight: 0.75 }
+            - { value: 106, weight: 0.75 }
+            - { value: 107, weight: 0.75 }
+            - { value: 108, weight: 0.75 }
+            - { value: 109, weight: 0.75 }
+            - { value: 110, weight: 0.75 }
+            - { value: 111, weight: 0.75 }
+            - { value: 112, weight: 0.75 }
+            - { value: 113, weight: 0.75 }
+            - { value: 114, weight: 0.75 }
+            - { value: 115, weight: 0.75 }
+            - { value: 116, weight: 0.75 }
+            - { value: 117, weight: 0.75 }
+            - { value: 118, weight: 0.75 }
+            - { value: 119, weight: 0.75 }
+            - { value: 120, weight: 0.75 }
+      - name: district
+        type: integer
+        values:
+          kind: derived
+          column: depot
+          map:
+            - { from: 1, to: 1 }
+            - { from: 2, to: 1 }
+            - { from: 3, to: 2 }
+            - { from: 4, to: 2 }
+            - { from: 5, to: 3 }
+            - { from: 6, to: 3 }
+            - { from: 7, to: 4 }
+            - { from: 8, to: 4 }
+            - { from: 9, to: 5 }
+            - { from: 10, to: 5 }
+            - { from: 11, to: 6 }
+            - { from: 12, to: 6 }
+            - { from: 13, to: 7 }
+            - { from: 14, to: 7 }
+            - { from: 15, to: 8 }
+            - { from: 16, to: 8 }
+            - { from: 17, to: 9 }
+            - { from: 18, to: 9 }
+            - { from: 19, to: 10 }
+            - { from: 20, to: 10 }
+            - { from: 21, to: 11 }
+            - { from: 22, to: 11 }
+            - { from: 23, to: 12 }
+            - { from: 24, to: 12 }
+            - { from: 25, to: 13 }
+            - { from: 26, to: 13 }
+            - { from: 27, to: 14 }
+            - { from: 28, to: 14 }
+            - { from: 29, to: 15 }
+            - { from: 30, to: 15 }
+            - { from: 31, to: 16 }
+            - { from: 32, to: 16 }
+            - { from: 33, to: 17 }
+            - { from: 34, to: 17 }
+            - { from: 35, to: 18 }
+            - { from: 36, to: 18 }
+            - { from: 37, to: 19 }
+            - { from: 38, to: 19 }
+            - { from: 39, to: 20 }
+            - { from: 40, to: 20 }
+            - { from: 41, to: 21 }
+            - { from: 42, to: 21 }
+            - { from: 43, to: 22 }
+            - { from: 44, to: 22 }
+            - { from: 45, to: 23 }
+            - { from: 46, to: 23 }
+            - { from: 47, to: 24 }
+            - { from: 48, to: 24 }
+            - { from: 49, to: 25 }
+            - { from: 50, to: 25 }
+            - { from: 51, to: 26 }
+            - { from: 52, to: 26 }
+            - { from: 53, to: 27 }
+            - { from: 54, to: 27 }
+            - { from: 55, to: 28 }
+            - { from: 56, to: 28 }
+            - { from: 57, to: 29 }
+            - { from: 58, to: 29 }
+            - { from: 59, to: 30 }
+            - { from: 60, to: 30 }
+            - { from: 61, to: 31 }
+            - { from: 62, to: 31 }
+            - { from: 63, to: 32 }
+            - { from: 64, to: 32 }
+            - { from: 65, to: 33 }
+            - { from: 66, to: 33 }
+            - { from: 67, to: 34 }
+            - { from: 68, to: 34 }
+            - { from: 69, to: 35 }
+            - { from: 70, to: 35 }
+            - { from: 71, to: 36 }
+            - { from: 72, to: 36 }
+            - { from: 73, to: 37 }
+            - { from: 74, to: 37 }
+            - { from: 75, to: 38 }
+            - { from: 76, to: 38 }
+            - { from: 77, to: 39 }
+            - { from: 78, to: 39 }
+            - { from: 79, to: 40 }
+            - { from: 80, to: 40 }
+            - { from: 81, to: 41 }
+            - { from: 82, to: 41 }
+            - { from: 83, to: 42 }
+            - { from: 84, to: 42 }
+            - { from: 85, to: 43 }
+            - { from: 86, to: 43 }
+            - { from: 87, to: 44 }
+            - { from: 88, to: 44 }
+            - { from: 89, to: 45 }
+            - { from: 90, to: 45 }
+            - { from: 91, to: 46 }
+            - { from: 92, to: 46 }
+            - { from: 93, to: 47 }
+            - { from: 94, to: 47 }
+            - { from: 95, to: 48 }
+            - { from: 96, to: 48 }
+            - { from: 97, to: 49 }
+            - { from: 98, to: 49 }
+            - { from: 99, to: 50 }
+            - { from: 100, to: 50 }
+            - { from: 101, to: 51 }
+            - { from: 102, to: 51 }
+            - { from: 103, to: 52 }
+            - { from: 104, to: 52 }
+            - { from: 105, to: 53 }
+            - { from: 106, to: 53 }
+            - { from: 107, to: 54 }
+            - { from: 108, to: 54 }
+            - { from: 109, to: 55 }
+            - { from: 110, to: 55 }
+            - { from: 111, to: 56 }
+            - { from: 112, to: 56 }
+            - { from: 113, to: 57 }
+            - { from: 114, to: 57 }
+            - { from: 115, to: 58 }
+            - { from: 116, to: 58 }
+            - { from: 117, to: 59 }
+            - { from: 118, to: 59 }
+            - { from: 119, to: 60 }
+            - { from: 120, to: 60 }
+    indexes:
+      - { name: parcels_pkey, column: parcel_id, unique: true }
+      - { name: parcels_depot_idx, column: depot }
+    statistics:
+      - name: parcels_route
+        columns: [depot, district]
+        kinds: [dependencies, mcv]
+        target: 100
+  # Two checks a parcel.
+  - name: checks
+    rows: 1800000
+    order: shuffled
+    columns:
+      - name: check_id
+        type: integer
+        values: { kind: sequence }
+      - name: parcel_id
+        type: integer
+        values: { kind: reference, table: parcels, column: parcel_id }
+      - name: result
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: fine, weight: 60 }
+            - { value: late, weight: 25 }
+            - { value: relabelled, weight: 14.95 }
+            - { value: damaged, weight: 0.05 }
+    indexes:
+      - { name: checks_parcel_id_idx, column: parcel_id }
+      - { name: checks_result_idx, column: result }
+afterAnalyze: []
+level:
+  id: not-on-the-list
+  title: Not on the list
+  story:
+    - 'Depot 117, in district 59, wants the checks that found one of its parcels damaged.'
+    - 'There are 900,000 parcels, stored in depot order, from 120 depots, two in each district. The 100 biggest depots have 7,650 parcels each. The other 20, depot 117 among them, have 6,750 each. Each parcel was checked about twice, and 900 of the 1,800,000 checks found damage.'
+    - 'A statistics object, parcels_route, has the dependencies between depot and district, and a list of their 100 most common pairs.'
+  select:
+    - { table: parcels, column: parcel_id }
+    - { table: checks, column: check_id }
+  filters:
+    - { table: parcels, column: depot, op: '=', value: 117 }
+    - { table: parcels, column: district, op: '=', value: 59 }
+    - { table: checks, column: result, op: '=', value: damaged }
+  joins:
+    - left: { table: parcels, column: parcel_id }
+      right: { table: checks, column: parcel_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: checks, column: result }
+  explanation:
+    - Written after the authoring run, from what PostgreSQL estimated.

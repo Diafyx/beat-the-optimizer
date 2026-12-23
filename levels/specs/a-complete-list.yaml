@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1060
+tables:
+  - name: agents
+    rows: 200
+    order: agent_id
+    columns:
+      - name: agent_id
+        type: integer
+        values: { kind: sequence }
+      - name: handle
+        type: text
+        values: { kind: label, prefix: 'agent-' }
+      - name: name
+        type: text
+        values: { kind: label, prefix: 'Agent ' }
+    indexes:
+      - { name: agents_pkey, column: agent_id, unique: true }
+  # The topic decides the team. The update moves one topic to another team, a
+  # pair that no ticket had when ANALYZE ran.
+  - name: tickets
+    rows: 1000000
+    order: shuffled
+    columns:
+      - name: ticket_id
+        type: integer
+        values: { kind: sequence }
+      - name: topic
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: delivery, weight: 30 }
+            - { value: login, weight: 18 }
+            - { value: returns, weight: 15 }
+            - { value: invoice, weight: 12 }
+            - { value: address, weight: 9 }
+            - { value: stock, weight: 6 }
+            - { value: refunds, weight: 5 }
+            - { value: discount, weight: 5 }
+      - name: team
+        type: text
+        values:
+          kind: derived
+          column: topic
+          map:
+            - { from: delivery, to: logistics }
+            - { from: login, to: accounts }
+            - { from: returns, to: logistics }
+            - { from: invoice, to: billing }
+            - { from: address, to: accounts }
+            - { from: stock, to: sales }
+            - { from: refunds, to: sales }
+            - { from: discount, to: sales }
+      - name: agent
+        type: text
+        values: { kind: reference, table: agents, column: handle }
+    indexes:
+      - { name: tickets_pkey, column: ticket_id, unique: true }
+      - { name: tickets_topic_idx, column: topic }
+    statistics:
+      - { name: tickets_routing, columns: [topic, team], kinds: [mcv] }
+afterAnalyze:
+  - UPDATE tickets SET team = 'billing' WHERE topic = 'refunds'
+level:
+  id: a-complete-list
+  title: A complete list
+  story:
+    - 'Last night the billing team took over every ticket about refunds from the sales team. The nightly ANALYZE had already run.'
+    - 'This morning billing wants its refund tickets, each with the name of the agent who opened it.'
+    - 'There are a million tickets, stored in no particular order, and 200 agents. A ticket keeps the handle of its agent, and no index has it. A statistics object, tickets_routing, lists the pairs of topic and team.'
+  select:
+    - { table: tickets, column: ticket_id }
+    - { table: agents, column: name }
+  filters:
+    - { table: tickets, column: topic, op: '=', value: refunds }
+    - { table: tickets, column: team, op: '=', value: billing }
+  joins:
+    - left: { table: agents, column: handle }
+      right: { table: tickets, column: agent }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: tickets, column: topic }
+    - { table: tickets, column: team }
+  explanation:
+    - Written after the authoring run, from what PostgreSQL estimated.

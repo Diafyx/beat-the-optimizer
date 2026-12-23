@@ -1,0 +1,126 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+seed: 1058
+tables:
+  - name: products
+    rows: 10000
+    order: product_id
+    columns:
+      - name: product_id
+        type: integer
+        values: { kind: sequence }
+      - name: title
+        type: text
+        values: { kind: label, prefix: 'product ' }
+      - name: status
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: on_sale, weight: 70 }
+            - { value: sold_out, weight: 29.88 }
+            - { value: recalled, weight: 0.12 }
+    indexes:
+      - { name: products_pkey, column: product_id, unique: true }
+      - { name: products_status_idx, column: status }
+  # The city decides the country and the currency.
+  - name: orders
+    rows: 300000
+    order: shuffled
+    columns:
+      - name: order_id
+        type: integer
+        values: { kind: sequence }
+      - name: city
+        type: text
+        values:
+          kind: weighted
+          weights:
+            - { value: Berlin, weight: 18 }
+            - { value: Paris, weight: 16 }
+            - { value: Madrid, weight: 14 }
+            - { value: Stockholm, weight: 13 }
+            - { value: Oslo, weight: 12 }
+            - { value: Copenhagen, weight: 12 }
+            - { value: Zurich, weight: 13 }
+            - { value: Reykjavik, weight: 2 }
+      - name: country
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Berlin, to: DE }
+            - { from: Paris, to: FR }
+            - { from: Madrid, to: ES }
+            - { from: Stockholm, to: SE }
+            - { from: Oslo, to: 'NO' }
+            - { from: Copenhagen, to: DK }
+            - { from: Zurich, to: CH }
+            - { from: Reykjavik, to: IS }
+      - name: currency
+        type: text
+        values:
+          kind: derived
+          column: city
+          map:
+            - { from: Berlin, to: EUR }
+            - { from: Paris, to: EUR }
+            - { from: Madrid, to: EUR }
+            - { from: Stockholm, to: SEK }
+            - { from: Oslo, to: NOK }
+            - { from: Copenhagen, to: DKK }
+            - { from: Zurich, to: CHF }
+            - { from: Reykjavik, to: ISK }
+    indexes:
+      - { name: orders_pkey, column: order_id, unique: true }
+      - { name: orders_city_idx, column: city }
+    statistics:
+      - { name: orders_place, columns: [city, country], kinds: [mcv] }
+      - { name: orders_money, columns: [country, currency], kinds: [mcv] }
+  # Ten lines an order.
+  - name: order_lines
+    rows: 3000000
+    order: shuffled
+    columns:
+      - name: line_id
+        type: integer
+        values: { kind: sequence }
+      - name: order_id
+        type: integer
+        values: { kind: reference, table: orders, column: order_id }
+      - name: product_id
+        type: integer
+        values: { kind: reference, table: products, column: product_id }
+    indexes:
+      - { name: order_lines_order_id_idx, column: order_id }
+      - { name: order_lines_product_id_idx, column: product_id }
+afterAnalyze: []
+level:
+  id: two-lists-one-used
+  title: Two lists, one used
+  story:
+    - 'Twelve products are recalled. The Reykjavik shop wants the orders that had one of them, and its report form filters on the city, the country and the currency.'
+    - 'There are 300,000 orders from eight shops, with about ten lines each, and 10,000 products. Orders and lines are stored in no particular order.'
+    - 'Two statistics objects list the common pairs on orders: one of city and country, the other of country and currency.'
+  select:
+    - { table: orders, column: order_id }
+    - { table: products, column: title }
+  filters:
+    - { table: products, column: status, op: '=', value: recalled }
+    - { table: orders, column: city, op: '=', value: Reykjavik }
+    - { table: orders, column: country, op: '=', value: IS }
+    - { table: orders, column: currency, op: '=', value: ISK }
+  joins:
+    - left: { table: orders, column: order_id }
+      right: { table: order_lines, column: order_id }
+    - left: { table: products, column: product_id }
+      right: { table: order_lines, column: product_id }
+  orderBy: null
+  locks: []
+  stats:
+    - { table: products, column: status }
+    - { table: orders, column: city }
+    - { table: orders, column: country }
+    - { table: orders, column: currency }
+  explanation:
+    - Written after the authoring run, from what PostgreSQL estimated.
