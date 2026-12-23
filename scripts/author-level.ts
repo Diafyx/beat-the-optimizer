@@ -26,9 +26,10 @@ import {
   measureStops,
   unmarkedPagesSql,
 } from '../authoring/counts.ts';
+import { checkHashFits } from '../authoring/explain.ts';
 import { generate } from '../authoring/generate.ts';
 import { statsColumns, writeLevel } from '../authoring/level.ts';
-import { levelSql, query, scoring } from '../authoring/query.ts';
+import { hashAggregateSql, levelSql, query, scoring } from '../authoring/query.ts';
 import { applySettingsSql, checkSettings, showSettingsSql } from '../authoring/settings.ts';
 import { hasStatistics, parseSpec, scoresIndexOnly } from '../authoring/spec.ts';
 import { afterAnalyzeSql, analyzeSql, loadSql } from '../authoring/sql.ts';
@@ -112,6 +113,12 @@ try {
       explain,
       cardinalities,
     });
+    if (level.costs.bestPlan.aggregate === 'hash') {
+      // A level never rewards a hash table larger than memory (ADR 0009, rule
+      // 6). The settings that force a hash aggregate end with this session.
+      const statements = hashAggregateSql(spec).flatMap((sql) => ['-c', sql]);
+      checkHashFits(JSON.parse(psql(statements)));
+    }
     const options = { ...(await resolveConfig(target.level)), filepath: target.level };
     writeFileSync(target.level, await format(JSON.stringify(level), options));
     console.log(

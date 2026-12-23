@@ -1,0 +1,31 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Plain",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 54.5,
+      "Total Cost": 54.51,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Disabled": false,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "sales",
+          "Alias": "sales",
+          "Startup Cost": 0.0,
+          "Total Cost": 47.0,
+          "Plan Rows": 3000,
+          "Plan Width": 0,
+          "Disabled": false
+        }
+      ]
+    }
+  }
+]

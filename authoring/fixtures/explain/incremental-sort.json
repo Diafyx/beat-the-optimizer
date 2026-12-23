@@ -1,0 +1,49 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Sorted",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 8.1,
+      "Total Cost": 280.5,
+      "Plan Rows": 600,
+      "Plan Width": 16,
+      "Disabled": false,
+      "Group Key": ["region_id", "store_id"],
+      "Plans": [
+        {
+          "Node Type": "Incremental Sort",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 8.1,
+          "Total Cost": 250.5,
+          "Plan Rows": 3000,
+          "Plan Width": 12,
+          "Disabled": false,
+          "Sort Key": ["region_id", "store_id"],
+          "Presorted Key": ["region_id"],
+          "Plans": [
+            {
+              "Node Type": "Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Scan Direction": "Forward",
+              "Index Name": "sales_region_id_idx",
+              "Relation Name": "sales",
+              "Alias": "sales",
+              "Startup Cost": 0.28,
+              "Total Cost": 130.2,
+              "Plan Rows": 3000,
+              "Plan Width": 12,
+              "Disabled": false
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -298,8 +298,9 @@ everything format 3 adds too: every index has `covers`, and an index may have tw
 columns. An index covers the query only if it also has the keys and every column
 the aggregates read.
 [`tests/fixtures/group-by-level.json`](../tests/fixtures/group-by-level.json) is
-a hand-written example. The authoring pipeline does not write format 5 yet; ADR
-0009 (rule 11) says how it will map PostgreSQL's plan.
+a hand-written example. The authoring pipeline writes others from specs with a
+`GROUP BY`, such as
+[`authoring/fixtures/group-by-spec.yaml`](../authoring/fixtures/group-by-spec.yaml).
 
 `groupBy` has three fields:
 
@@ -318,7 +319,8 @@ a hand-written example. The authoring pipeline does not write format 5 yet; ADR
 ```
 
 `divideBy` is a whole number, 2 or more. The query writes the key as the column
-divided by it, rounded down, as PostgreSQL divides integers.
+divided by it. PostgreSQL rounds the result towards zero, so with a `divideBy` of
+1000, both -900 and 900 give 0.
 
 The counts have one more field:
 
@@ -396,6 +398,7 @@ into the plan space; `explain` keeps every node.
 | Nested Loop                                               | `indexNestedLoop` if its inner index scan's condition names an outer table, else `nestedLoop`                                                          |
 | Hash, Materialize, Memoize                                | Folded into their join                                                                                                                                 |
 | Sort, Incremental Sort                                    | Dropped: the cost model adds sorts where they are needed                                                                                               |
+| Aggregate, `Hashed` or `Sorted`, with a `GROUP BY`        | `aggregate`: `hash` or `sorted`, at the top of the plan or under one Sort; anywhere else, authoring fails                                              |
 | Limit                                                     | Dropped at the top of the plan of a query with a `LIMIT`; anywhere else, authoring fails                                                               |
 | BitmapAnd, BitmapOr, Gather, Gather Merge, any other node | Authoring fails, naming the node                                                                                                                       |
 
@@ -413,6 +416,10 @@ With a `LIMIT`, which input of a join streams decides its cost
 merge join whose inner input is a join fails, instead of swapping its inputs.
 A Bitmap Heap Scan returns its rows in storage order, not in its index's
 order, so authoring also fails if one is a scan that the limit stops.
+
+With a `GROUP BY`, authoring also fails if the aggregate has another strategy or
+other keys than the query, or an Incremental Sort under it
+([ADR 0009](adr/0009-score-group-by-by-the-sort-it-needs.md), rule 11).
 
 Every level is authored with the settings in
 [`authoring/settings.ts`](../authoring/settings.ts), which `settings` records:

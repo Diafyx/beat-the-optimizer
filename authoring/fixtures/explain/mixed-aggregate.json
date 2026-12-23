@@ -1,0 +1,40 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Mixed",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.0,
+      "Total Cost": 72.1,
+      "Plan Rows": 310,
+      "Plan Width": 16,
+      "Disabled": false,
+      "Grouping Sets": [
+        {
+          "Hash Keys": [["store_id"]]
+        },
+        {
+          "Group Keys": [[]]
+        }
+      ],
+      "Planned Partitions": 0,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "sales",
+          "Alias": "sales",
+          "Startup Cost": 0.0,
+          "Total Cost": 47.0,
+          "Plan Rows": 3000,
+          "Plan Width": 8,
+          "Disabled": false
+        }
+      ]
+    }
+  }
+]

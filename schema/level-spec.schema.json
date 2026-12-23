@@ -48,7 +48,6 @@
         "id",
         "title",
         "story",
-        "select",
         "filters",
         "joins",
         "orderBy",
@@ -61,7 +60,7 @@
         "title": { "$ref": "#/$defs/text" },
         "story": { "$ref": "level.schema.json#/$defs/paragraphs" },
         "select": {
-          "description": "The columns the query returns.",
+          "description": "The columns the query returns. A level with a GROUP BY leaves it out: its query returns the keys, then the aggregates.",
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "level.schema.json#/$defs/columnRef" }
@@ -82,6 +81,10 @@
             }
           }
         },
+        "groupBy": {
+          "description": "The query's GROUP BY, if it has one. The level file is then format 5 (ADR 0009).",
+          "$ref": "level.schema.json#/$defs/groupBy"
+        },
         "orderBy": { "$ref": "level.schema.json#/properties/orderBy" },
         "limit": {
           "description": "The query's LIMIT, if it has one. The level file is then format 2 (ADR 0006).",
@@ -96,7 +99,9 @@
           "items": { "$ref": "level.schema.json#/$defs/columnRef" }
         },
         "explanation": { "$ref": "level.schema.json#/$defs/paragraphs" }
-      }
+      },
+      "if": { "required": ["groupBy"], "properties": { "groupBy": true } },
+      "else": { "required": ["select"], "properties": { "select": true } }
     },
     "filter": {
       "description": "A predicate on one column; a row must pass every filter.",

@@ -49,6 +49,12 @@ export const STATISTICS_EXAMPLE: Target = {
   level: 'authoring/fixtures/statistics-level.json',
 };
 
+/** The example with a GROUP BY, whose groups a test also counts on its rows. */
+export const GROUP_BY_EXAMPLE: Target = {
+  spec: 'authoring/fixtures/group-by-spec.yaml',
+  level: 'authoring/fixtures/group-by-level.json',
+};
+
 /** Every example, in the order they are authored. */
 export const EXAMPLES: readonly Target[] = [
   EXAMPLE,
@@ -58,6 +64,7 @@ export const EXAMPLES: readonly Target[] = [
   EXISTS_EXAMPLE,
   NOT_EXISTS_EXAMPLE,
   STATISTICS_EXAMPLE,
+  GROUP_BY_EXAMPLE,
 ];
 
 /**

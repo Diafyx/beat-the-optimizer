@@ -26,7 +26,7 @@ import type {
 } from '../../src/engine/level.ts';
 import { ceilLog2 } from '../../src/engine/math.ts';
 import { generate } from '../../authoring/generate.ts';
-import { subqueryField } from '../../authoring/query.ts';
+import { groupByField, subqueryField } from '../../authoring/query.ts';
 import type { Spec } from '../../authoring/spec.ts';
 import { joinPredicate, joinPredicates, planCost } from '../../src/engine/cost.ts';
 import { bestPlan, enumeratePlans } from '../../src/engine/plans.ts';
@@ -227,9 +227,9 @@ const groupColumns = (groupBy: GroupBy | undefined): ColumnRef[] => [
   ...(groupBy?.aggregates ?? []).flatMap(({ column }) => (column === undefined ? [] : [column])),
 ];
 
-/** The value of a GROUP BY key in a row of a join, rounded down when it divides its column. */
+/** The value of a GROUP BY key in a row of a join, rounded towards zero when it divides its column. */
 const keyValue = (data: Dataset, tuple: Tuple, ref: GroupKey): number =>
-  Math.floor(valueAt(data, tuple, ref) / (ref.divideBy ?? 1));
+  Math.trunc(valueAt(data, tuple, ref) / (ref.divideBy ?? 1));
 
 const columnsOf = ({ column, second }: DataIndex): string[] =>
   second === undefined ? [column] : [column, second];
@@ -1062,7 +1062,8 @@ export function datasetOf(spec: Spec): Dataset {
     })),
     joins,
     orderBy,
-    select,
+    ...(select === undefined ? {} : { select }),
+    ...groupByField(spec),
     ...(limit === undefined ? {} : { limit }),
   };
 }

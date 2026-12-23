@@ -9,7 +9,7 @@ import { bestPlan } from '../src/engine/plans.ts';
 import { validateLevel } from '../src/engine/validate.ts';
 import { mapExplain } from './explain.ts';
 import { at } from './generate.ts';
-import { levelIndexes, levelSql, subqueryField, tableFilter } from './query.ts';
+import { groupByField, levelIndexes, levelSql, subqueryField, tableFilter } from './query.ts';
 import { checkSettings } from './settings.ts';
 import { hasStatistics, hasTwoColumnIndex, type Spec } from './spec.ts';
 import { mapStats, statisticsField, type StatsColumn } from './stats.ts';
@@ -54,6 +54,7 @@ export function statsColumns({ tables, level }: Spec): StatsColumn[] {
 /** The lowest level format that has every part of the level (docs/level-format.md). */
 function formatOf(spec: Spec): Level['format'] {
   if (hasStatistics(spec)) return 6;
+  if (spec.level.groupBy !== undefined) return 5;
   return spec.level.subqueries !== undefined
     ? 4
     : hasTwoColumnIndex(spec)
@@ -79,6 +80,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
         .map(({ name }) => name),
     ),
     new Map<string, Subquery>((level.subqueries ?? []).map(({ table, kind }) => [table, kind])),
+    level.groupBy?.keys,
   );
   const withoutCosts: Level = {
     format: formatOf(spec),
@@ -101,6 +103,7 @@ export function writeLevel(spec: Spec, measured: Measured): Level {
     })),
     joins: level.joins,
     orderBy: level.orderBy,
+    ...groupByField(spec),
     ...(level.limit === undefined ? {} : { limit: level.limit }),
     locks: level.locks,
     cardinalities: measured.cardinalities,

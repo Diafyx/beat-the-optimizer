@@ -3,7 +3,16 @@
  * (docs/level-format.md, Plans), and summarises it for `optimizer.explain`.
  * Anything the plan space cannot express fails with a message naming it.
  */
-import type { ExplainNode, Plan, Scan, Step, Subquery } from '../src/engine/level.ts';
+import type {
+  AggregateMethod,
+  ExplainNode,
+  GroupKey,
+  Plan,
+  Scan,
+  Step,
+  Subquery,
+} from '../src/engine/level.ts';
+import { divided } from './counts.ts';
 import { at } from './generate.ts';
 
 /** One node of EXPLAIN (FORMAT JSON) output, with the fields the mapper reads. */
@@ -14,6 +23,11 @@ interface PgNode {
   readonly index: string | null;
   readonly indexCond: string | null;
   readonly joinType: string;
+  /** How an Aggregate groups its rows, and by what. */
+  readonly strategy: string | null;
+  readonly groupKey: readonly string[];
+  /** The batches a hash aggregate needed, if the query ran: 1 if it fit in memory. */
+  readonly batches: number | null;
   readonly rows: number;
   readonly cost: number;
   readonly children: readonly PgNode[];
@@ -40,6 +54,8 @@ interface Reading {
   readonly covering: ReadonlySet<string>;
   /** The tables that a subquery reads, with its kind. */
   readonly subqueries: ReadonlyMap<string, Subquery>;
+  /** Whether the query has a GROUP BY, whose aggregate is only at the top of the plan. */
+  readonly grouped: boolean;
 }
 
 export type Json = Readonly<Record<string, unknown>>;
@@ -64,6 +80,14 @@ function number(node: Json, key: string): number {
   return value;
 }
 
+function strings(node: Json, key: string): readonly string[] {
+  const value: unknown = node[key] ?? [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw new Error(`The EXPLAIN field "${key}" is not a list of strings`);
+  }
+  return value;
+}
+
 function readNode(raw: unknown): PgNode {
   if (!isObject(raw)) throw new Error('An EXPLAIN node is not an object');
   const plans = raw['Plans'] ?? [];
@@ -80,6 +104,9 @@ function readNode(raw: unknown): PgNode {
     index: text(raw, 'Index Name'),
     indexCond: text(raw, 'Index Cond'),
     joinType: text(raw, 'Join Type') ?? 'Inner',
+    strategy: text(raw, 'Strategy'),
+    groupKey: strings(raw, 'Group Key'),
+    batches: 'HashAgg Batches' in raw ? number(raw, 'HashAgg Batches') : null,
     rows: number(raw, 'Plan Rows'),
     cost: number(raw, 'Total Cost'),
     children: plans.map(readNode),
@@ -175,6 +202,10 @@ function unsupported(node: PgNode): never {
     case 'Gather':
     case 'Gather Merge':
       throw new Error(`${node.type} runs workers in parallel, which the plan space does not have`);
+    case 'Group':
+      throw new Error(
+        `PostgreSQL groups rows with a Group node, which computes no aggregate and which the plan space does not have; ${SEE}`,
+      );
     default:
       throw new Error(`Unknown EXPLAIN node type ${node.type}`);
   }
@@ -207,6 +238,11 @@ function checkReading(
 
 /** The scan of an EXISTS's table, under the node that makes its rows unique. */
 function madeUnique(node: PgNode, reading: Reading): Part {
+  if (reading.grouped) {
+    throw new Error(
+      `PostgreSQL groups rows with ${node.type} below the top of the plan, but a plan groups them once, after every join; ${SEE}`,
+    );
+  }
   if (reading.subqueries.size === 0) return unsupported(node);
   const input = part(single(node), reading);
   if (input.steps.length > 0 || reading.subqueries.get(input.first.table) !== 'exists') {
@@ -332,12 +368,108 @@ const summary = (node: PgNode): ExplainNode => ({
   children: node.children.map(summary),
 });
 
+/** The top node of the plan in `output`, which EXPLAIN (FORMAT JSON) returned. */
+function topNode(output: unknown): PgNode {
+  const root: unknown = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
+  if (!isObject(root)) throw new Error('EXPLAIN output must be one plan, in FORMAT JSON');
+  return readNode(root['Plan']);
+}
+
+/**
+ * The aggregate of a query with a GROUP BY: the `top` of its plan, or under one
+ * Sort there, which the cost model adds for the ORDER BY (ADR 0009, rule 11).
+ */
+function topAggregate(top: PgNode): PgNode {
+  const node = top.type === 'Sort' ? single(top) : top;
+  if (node.type === 'Group') return unsupported(node);
+  if (node.type !== 'Aggregate') {
+    throw new Error(
+      `The query has a GROUP BY, but PostgreSQL's plan has ${node.type} where its aggregate should be, at the top or under one Sort; ${SEE}`,
+    );
+  }
+  return node;
+}
+
+/** How each strategy of an Aggregate groups its rows. The others, Plain and Mixed, are not in the plan space. */
+const STRATEGIES: ReadonlyMap<string | null, AggregateMethod> = new Map([
+  ['Hashed', 'hash'],
+  ['Sorted', 'sorted'],
+]);
+
+/**
+ * A key as EXPLAIN prints it, without its parentheses, its quotes and the type
+ * of a constant, none of which can be part of a name or a number:
+ * `((orders.amount / 100))` under a Sort, and `'3000000000'::bigint` for a
+ * number too large for an integer.
+ */
+const plain = (key: string): string => key.replace(/::bigint|[()"']/g, '');
+
+/** Fails unless `node` groups by exactly `keys`. PostgreSQL can change their order, to use an index's. */
+function checkKeys({ groupKey }: PgNode, keys: readonly GroupKey[]): void {
+  const found = groupKey.map(plain);
+  // A query on one table has no table names in its plan.
+  const same = keys.every(({ table, column, divideBy }) => {
+    const key = divided(column, divideBy);
+    return found.includes(key) || found.includes(`${table}.${key}`);
+  });
+  if (found.length !== keys.length || !same) {
+    const wanted = keys.map(({ table, column, divideBy }) =>
+      divided(`${table}.${column}`, divideBy),
+    );
+    throw new Error(
+      `PostgreSQL groups by ${groupKey.join(', ')}, but the keys of the GROUP BY are ${wanted.join(', ')}; ${SEE}`,
+    );
+  }
+}
+
+/** How the aggregate `node` groups its rows, and the plan of its rows (ADR 0009, rule 11). */
+function grouping(
+  node: PgNode,
+  keys: readonly GroupKey[],
+): { readonly aggregate: AggregateMethod; readonly input: PgNode } {
+  const aggregate = STRATEGIES.get(node.strategy);
+  if (aggregate === undefined) {
+    throw new Error(
+      `PostgreSQL groups rows with the strategy ${String(node.strategy)}, but a plan has only Hashed and Sorted; ${SEE}`,
+    );
+  }
+  checkKeys(node, keys);
+  const input = single(node);
+  if (input.type === 'Incremental Sort') {
+    throw new Error(
+      `PostgreSQL sorts the rows of the GROUP BY with an Incremental Sort, one run of the first key at a time, but the cost model charges a full sort; ${SEE}`,
+    );
+  }
+  // part() drops a Sort under the aggregate, as the cost model adds it.
+  return { aggregate, input };
+}
+
+/**
+ * Fails if the hash table of the level's query doesn't fit in memory, which the
+ * cost model never charges for (ADR 0009, rule 6). `output` is the parsed result
+ * of `hashAggregateSql(spec)`, run because the level's best plan hashes.
+ */
+export function checkHashFits(output: unknown): void {
+  const { strategy, batches } = topAggregate(topNode(output));
+  if (strategy !== 'Hashed' || batches === null) {
+    throw new Error(
+      'The check that a hash aggregate fits in memory needs a plan that ran one, with its "HashAgg Batches"',
+    );
+  }
+  if (batches > 1) {
+    throw new Error(
+      `The best plan uses a hash aggregate, but its hash table is larger than memory: PostgreSQL needs ${String(batches)} batches, and the cost model never charges for more than one; ${SEE}`,
+    );
+  }
+}
+
 /**
  * PostgreSQL's plan from `output`, the parsed output of
  * `EXPLAIN (FORMAT JSON)`, as a plan in the plan space and an EXPLAIN summary.
  * A query with a LIMIT (`limited`) has a Limit node at the top of its plan.
  * `covering` names the indexes that cover the query, in a level that scores
- * index-only scans, and `subqueries` the tables that a subquery reads.
+ * index-only scans, `subqueries` the tables that a subquery reads, and `keys`
+ * the keys of its GROUP BY, if it has one.
  * `bitmaps` names the tables read by a Bitmap Heap Scan.
  */
 export function mapExplain(
@@ -345,17 +477,19 @@ export function mapExplain(
   limited = false,
   covering: ReadonlySet<string> = new Set(),
   subqueries: ReadonlyMap<string, Subquery> = new Map(),
+  keys?: readonly GroupKey[],
 ): { plan: Plan; explain: ExplainNode; bitmaps: readonly string[] } {
-  const root: unknown = Array.isArray(output) && output.length === 1 ? output[0] : undefined;
-  if (!isObject(root)) throw new Error('EXPLAIN output must be one plan, in FORMAT JSON');
-  const node = readNode(root['Plan']);
+  const node = topNode(output);
   if (limited && node.type !== 'Limit') {
     throw new Error(`The query has a LIMIT, but PostgreSQL's plan starts with ${node.type}`);
   }
-  const { first, steps, bitmaps } = part(limited ? single(node) : node, {
+  const group = keys === undefined ? null : grouping(topAggregate(node), keys);
+  const { first, steps, bitmaps } = part(group?.input ?? (limited ? single(node) : node), {
     limited,
     covering,
     subqueries,
+    grouped: group !== null,
   });
-  return { plan: { first, steps }, explain: summary(node), bitmaps };
+  const aggregate = group === null ? {} : { aggregate: group.aggregate };
+  return { plan: { first, steps, ...aggregate }, explain: summary(node), bitmaps };
 }

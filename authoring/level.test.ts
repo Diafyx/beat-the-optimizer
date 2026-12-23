@@ -431,6 +431,28 @@ describe('writeLevel with a subquery', () => {
   });
 });
 
+describe('writeLevel with a GROUP BY', () => {
+  const read = (name: string) => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8');
+  const grouped = parseSpec(read('group-by-spec.yaml'));
+  const { cardinalities } = levelFrom(datasetOf(grouped));
+
+  it('writes a format 5 level, with how each plan groups', () => {
+    const level = writeLevel(grouped, {
+      ...measured,
+      stats: null,
+      cardinalities,
+      explain: JSON.parse(read('explain/sorted-aggregate.json')),
+    });
+    expect(check(JSON.stringify(level))).toEqual([]);
+    expect(level).toMatchObject({ format: 5, orderBy: null, groupBy: grouped.level.groupBy });
+    expect(level.cardinalities.groups).toBe(27);
+    expect([level.optimizer.plan.aggregate, level.costs.bestPlan.aggregate]).toEqual([
+      'sorted',
+      'hash',
+    ]);
+  });
+});
+
 describe('writeLevel with statistics objects', () => {
   const spec = parseSpec(
     readFileSync(new URL('fixtures/statistics-spec.yaml', import.meta.url), 'utf8'),

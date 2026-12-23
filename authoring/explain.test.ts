@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Level } from '../src/engine/level.ts';
-import { mapExplain } from './explain.ts';
+import type { GroupKey, Level } from '../src/engine/level.ts';
+import { checkHashFits, mapExplain } from './explain.ts';
 
 type Node = Record<string, unknown>;
 
@@ -653,5 +653,170 @@ describe('mapExplain with subqueries (ADR 0008, rule 9)', () => {
   it('maps a bitmap scan of the subquery that a hash join reads in full', () => {
     const root = join('Hash Join', 'Semi', customers, bitmap('orders', 'orders_status_idx'));
     expect(mapped(output(root)).steps).toEqual([{ join: 'hash', scan: refunded }]);
+  });
+});
+
+describe('mapExplain with a GROUP BY (ADR 0009, rule 11)', () => {
+  // Every EXPLAIN fixture here is written by hand from the names and the order
+  // of the fields in PostgreSQL 18's explain.c, with made-up numbers. No
+  // PostgreSQL printed them.
+  const region: GroupKey = { table: 'stores', column: 'region' };
+  const band: GroupKey = { table: 'sales', column: 'amount_cents', divideBy: 1000 };
+  const store: GroupKey = { table: 'sales', column: 'store_id' };
+  const regionId: GroupKey = { table: 'sales', column: 'region_id' };
+  const grouped = (root: unknown, keys: readonly GroupKey[], covering: string[] = []) =>
+    mapExplain(root, false, new Set(covering), new Map(), keys);
+  const hashed = (key: string[], input: Node = seq('sales')) =>
+    node('Aggregate', { Strategy: 'Hashed', 'Group Key': key }, input);
+  const join = {
+    first: { table: 'sales', access: 'seq' },
+    steps: [{ join: 'hash', scan: { table: 'stores', access: 'seq' } }],
+  };
+
+  it('maps a GroupAggregate to a sorted aggregate, and drops the Sort under it', () => {
+    const { plan: mapped, explain } = grouped(fixture('sorted-aggregate'), [region, band]);
+    expect(mapped).toEqual({ ...join, aggregate: 'sorted' });
+    expect(explain).toMatchObject({ nodeType: 'Aggregate', estimatedRows: 2300 });
+    expect(explain.children.map(({ nodeType }) => nodeType)).toEqual(['Sort']);
+  });
+
+  it('maps a HashAggregate to a hash aggregate, and drops the Sort over it', () => {
+    const { plan: mapped, explain } = grouped(fixture('hash-aggregate'), [region, band]);
+    expect(mapped).toEqual({ ...join, aggregate: 'hash' });
+    expect(explain.nodeType).toBe('Sort');
+  });
+
+  it("accepts the keys in an index's order, with no table names in a query on one table", () => {
+    const index = 'sales_region_store_idx';
+    expect(grouped(fixture('index-order-aggregate'), [store, regionId], [index]).plan).toEqual({
+      first: { table: 'sales', access: 'index', index },
+      steps: [],
+      aggregate: 'sorted',
+    });
+  });
+
+  it.each<[string, string, GroupKey]>([
+    ['a name in quotes', 'sales."time"', { table: 'sales', column: 'time' }],
+    [
+      'a number too large for an integer',
+      "(amount_cents / '3000000000'::bigint)",
+      { ...band, divideBy: 3_000_000_000 },
+    ],
+  ])('reads a key with %s', (_, printed, key) => {
+    expect(grouped(output(hashed([printed])), [key]).plan.aggregate).toBe('hash');
+  });
+
+  const see = 'see "Authoring" in docs/level-spec.md';
+  const groupsBy = (found: string, wanted: string) =>
+    `PostgreSQL groups by ${found}, but the keys of the GROUP BY are ${wanted}; ${see}`;
+  it.each<[string, unknown, GroupKey[], string]>([
+    [
+      'an Aggregate below a join',
+      fixture('aggregate-below-join'),
+      [region],
+      `PostgreSQL groups rows with Aggregate below the top of the plan, but a plan groups them once, after every join; ${see}`,
+    ],
+    [
+      'an Aggregate under two Sorts',
+      output(node('Sort', {}, node('Sort', {}, hashed(['store_id'])))),
+      [store],
+      `The query has a GROUP BY, but PostgreSQL's plan has Sort where its aggregate should be, at the top or under one Sort; ${see}`,
+    ],
+    [
+      'a plan with no Aggregate',
+      output(seq('sales')),
+      [store],
+      `The query has a GROUP BY, but PostgreSQL's plan has Seq Scan where its aggregate should be, at the top or under one Sort; ${see}`,
+    ],
+    [
+      'the strategy Plain',
+      fixture('plain-aggregate'),
+      [store],
+      `PostgreSQL groups rows with the strategy Plain, but a plan has only Hashed and Sorted; ${see}`,
+    ],
+    [
+      'the strategy Mixed',
+      fixture('mixed-aggregate'),
+      [store],
+      `PostgreSQL groups rows with the strategy Mixed, but a plan has only Hashed and Sorted; ${see}`,
+    ],
+    [
+      'a Group node',
+      fixture('group-node'),
+      [store],
+      `PostgreSQL groups rows with a Group node, which computes no aggregate and which the plan space does not have; ${see}`,
+    ],
+    [
+      'an Incremental Sort under the aggregate',
+      fixture('incremental-sort'),
+      [regionId, store],
+      `PostgreSQL sorts the rows of the GROUP BY with an Incremental Sort, one run of the first key at a time, but the cost model charges a full sort; ${see}`,
+    ],
+    [
+      'a key that PostgreSQL dropped',
+      fixture('dropped-key'),
+      [{ table: 'stores', column: 'store_id' }, region],
+      groupsBy('store_id', 'stores.store_id, stores.region'),
+    ],
+    [
+      'another key',
+      output(hashed(['sales.store_id', '(sales.amount_cents / 100)'])),
+      [store, band],
+      groupsBy(
+        'sales.store_id, (sales.amount_cents / 100)',
+        'sales.store_id, sales.amount_cents / 1000',
+      ),
+    ],
+    [
+      'the same column of another table',
+      output(hashed(['stores.store_id'])),
+      [store],
+      groupsBy('stores.store_id', 'sales.store_id'),
+    ],
+    [
+      'a Group Key that is not a list',
+      output(node('Aggregate', { 'Group Key': 'store_id' }, seq('sales'))),
+      [store],
+      'The EXPLAIN field "Group Key" is not a list of strings',
+    ],
+    [
+      'a Group Key that is not text',
+      output(node('Aggregate', { 'Group Key': [1] }, seq('sales'))),
+      [store],
+      'The EXPLAIN field "Group Key" is not a list of strings',
+    ],
+  ])('fails on %s', (_, root, keys, message) => {
+    expect(() => grouped(root, keys)).toThrow(new Error(message));
+  });
+});
+
+describe('checkHashFits (ADR 0009, rule 6)', () => {
+  // hash-fits.json and hash-spills.json are written by hand too, in the shape
+  // of EXPLAIN (ANALYZE, FORMAT JSON).
+  const check = (root: unknown) => () => {
+    checkHashFits(root);
+  };
+
+  it('accepts a hash aggregate with one batch', () => {
+    expect(check(fixture('hash-fits'))).not.toThrow();
+  });
+
+  it('fails on a hash aggregate with more batches, which wrote rows to disk', () => {
+    expect(check(fixture('hash-spills'))).toThrow(
+      new Error(
+        'The best plan uses a hash aggregate, but its hash table is larger than memory: PostgreSQL needs 9 batches, and the cost model never charges for more than one; see "Authoring" in docs/level-spec.md',
+      ),
+    );
+  });
+
+  it.each([
+    ['a sorted aggregate', fixture('sorted-aggregate')],
+    ['a hash aggregate that did not run', fixture('hash-aggregate')],
+  ])('fails on %s, which shows no batches', (_, root) => {
+    expect(check(root)).toThrow(
+      new Error(
+        'The check that a hash aggregate fits in memory needs a plan that ran one, with its "HashAgg Batches"',
+      ),
+    );
   });
 });

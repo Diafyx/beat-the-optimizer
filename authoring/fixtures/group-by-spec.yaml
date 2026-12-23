@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=../../schema/level-spec.schema.json
+# A small spec with a GROUP BY, for the tests: integer columns only, so a test
+# can count its groups on the generated rows and compare them with what
+# PostgreSQL counted (authoring/group-by-check.test.ts). Real level specs are in
+# levels/specs/.
+seed: 218
+tables:
+  - name: stores
+    rows: 40
+    order: store_id
+    columns:
+      - name: store_id
+        type: integer
+        values: { kind: sequence }
+      - name: region
+        type: integer
+        values:
+          kind: weighted
+          weights:
+            - { value: 1, weight: 1 }
+            - { value: 2, weight: 1 }
+            - { value: 3, weight: 1 }
+            - { value: 4, weight: 1 }
+    indexes:
+      - { name: stores_pkey, column: store_id, unique: true }
+  - name: sales
+    rows: 3000
+    order: shuffled
+    columns:
+      - name: sale_id
+        type: integer
+        values: { kind: sequence }
+      - name: store_id
+        type: integer
+        values: { kind: reference, table: stores, column: store_id }
+      # A refund is below zero. PostgreSQL rounds a division towards zero, so
+      # -900 / 1000 and 900 / 1000 are both 0, in one group.
+      - name: amount_cents
+        type: integer
+        values: { kind: uniform, min: -1500, max: 7999 }
+    indexes:
+      - { name: sales_store_id_amount_cents_idx, column: store_id, second: amount_cents }
+      - { name: sales_store_id_idx, column: store_id }
+afterAnalyze: []
+level:
+  id: sales-by-band
+  title: Sales by band
+  story:
+    - A hand-written example of a level with a GROUP BY. It is not one of the game's levels.
+    - Count the sales in each band of 10 euros, for each of the first three regions.
+  filters:
+    - { table: stores, column: region, op: '<=', value: 3 }
+  joins:
+    - left: { table: stores, column: store_id }
+      right: { table: sales, column: store_id }
+  # PostgreSQL counts the groups of amount_cents / 1000 as the different amounts,
+  # so it expects far more groups than there are.
+  groupBy:
+    keys:
+      - { table: stores, column: region }
+      - { table: sales, column: amount_cents, divideBy: 1000 }
+    aggregates:
+      - { fn: count }
+      - { fn: sum, column: { table: sales, column: amount_cents } }
+    ordered: true
+  orderBy: null
+  locks: []
+  stats: []
+  explanation:
+    - Written after the first authoring run, from what PostgreSQL estimated.

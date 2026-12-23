@@ -8,6 +8,8 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parse } from 'yaml';
 import type {
   ColumnRef,
+  GroupBy,
+  GroupKey,
   JoinPredicate,
   Lock,
   StatisticsKind,
@@ -103,11 +105,14 @@ export interface LevelSpec {
   readonly id: string;
   readonly title: string;
   readonly story: readonly string[];
-  readonly select: readonly ColumnRef[];
+  /** The columns the query returns. Missing with a GROUP BY, which decides them. */
+  readonly select?: readonly ColumnRef[];
   readonly filters: readonly (Filter & { readonly table: string })[];
   readonly joins: readonly JoinPredicate[];
   /** The query's EXISTS and NOT EXISTS, if it has any. */
   readonly subqueries?: readonly SubquerySpec[];
+  /** The query's GROUP BY, if it has one (ADR 0009). */
+  readonly groupBy?: GroupBy;
   readonly orderBy: ColumnRef | null;
   /** The query's LIMIT, if it has one (ADR 0006). */
   readonly limit?: number;
@@ -143,10 +148,14 @@ export const subqueryOf = ({ subqueries }: LevelSpec, table: string): Subquery |
 /**
  * Whether the level says which indexes cover the query, so that an index-only
  * scan is scored as one: with an index on two columns (ADR 0007, rule 5), a
- * subquery (ADR 0008, rule 6) or a statistics object (ADR 0010, rule 7).
+ * subquery (ADR 0008, rule 6), a GROUP BY (ADR 0009, rule 9) or a statistics
+ * object (ADR 0010, rule 7).
  */
 export const scoresIndexOnly = (spec: Spec): boolean =>
-  hasTwoColumnIndex(spec) || spec.level.subqueries !== undefined || hasStatistics(spec);
+  hasTwoColumnIndex(spec) ||
+  spec.level.subqueries !== undefined ||
+  spec.level.groupBy !== undefined ||
+  hasStatistics(spec);
 
 const schema = (name: string): object =>
   JSON.parse(readFileSync(new URL(`../schema/${name}`, import.meta.url), 'utf8')) as object;
@@ -204,7 +213,7 @@ function subqueryProblems({ tables, level }: Spec): string[] {
         );
       }
     }
-    for (const { column } of level.select.filter((ref) => ref.table === table)) {
+    for (const { column } of (level.select ?? []).filter((ref) => ref.table === table)) {
       found.push(`select names ${table}.${column}, which only a subquery reads`);
     }
     if (level.orderBy?.table === table) {
@@ -214,6 +223,112 @@ function subqueryProblems({ tables, level }: Spec): string[] {
   if (level.limit !== undefined && subqueries.length > 0) {
     found.push('A level with a LIMIT has no subquery');
   }
+  return found;
+}
+
+const nameOf = ({ table, column }: ColumnRef): string => `${table}.${column}`;
+
+/** The columns that the joins make equal to `ref`, itself included. */
+function equalTo(joins: LevelSpec['joins'], ref: ColumnRef): Set<string> {
+  const equal = new Set([nameOf(ref)]);
+  // The loop also visits the names it adds.
+  for (const name of equal) {
+    for (const { left, right } of joins) {
+      if (nameOf(left) === name) equal.add(nameOf(right));
+      if (nameOf(right) === name) equal.add(nameOf(left));
+    }
+  }
+  return equal;
+}
+
+/** What a level with a GROUP BY cannot have beside it (ADR 0009, rules 1 and 9, and ADR 0010). */
+function besideGroupBy(spec: Spec): string[] {
+  const { select, orderBy, limit, subqueries } = spec.level;
+  const found: string[] = [];
+  if (select !== undefined) {
+    found.push(
+      'A level with a GROUP BY has no select: the query returns the keys, then the aggregates',
+    );
+  }
+  if (orderBy !== null) {
+    found.push(
+      'A level with a GROUP BY has "orderBy: null": groupBy.ordered says whether the query orders by the keys',
+    );
+  }
+  if (limit !== undefined) found.push('A level with a GROUP BY has no LIMIT');
+  if (subqueries !== undefined) found.push('A level with a GROUP BY has no subquery');
+  if (hasStatistics(spec)) found.push('A level with a GROUP BY has no statistics object');
+  return found;
+}
+
+/** Why `one` and `two` cannot both be keys of a GROUP BY (ADR 0009, rules 1 and 11). */
+function pairProblems({ tables, level }: Spec, one: GroupKey, two: GroupKey): string[] {
+  const names = `The GROUP BY keys ${nameOf(one)} and ${nameOf(two)}`;
+  if (equalTo(level.joins, one).has(nameOf(two))) return [`${names} are always equal`];
+  // PostgreSQL only drops a key that is a column, next to another of its table.
+  if (one.table !== two.table || one.divideBy !== undefined || two.divideBy !== undefined) {
+    return [];
+  }
+  return tables
+    .filter(({ name }) => name === one.table)
+    .flatMap(({ indexes }) => indexes)
+    .filter(
+      ({ column, second, unique }) =>
+        unique === true && second === undefined && [one.column, two.column].includes(column),
+    )
+    .map(
+      ({ name, column }) =>
+        `${names} need only ${one.table}.${column}, which has the unique index ${name}, so PostgreSQL 18 drops the other key`,
+    );
+}
+
+/** What the schema cannot check about a GROUP BY: its keys and aggregates (ADR 0009, rule 1). */
+function groupProblems(spec: Spec): string[] {
+  const { tables, level } = spec;
+  if (level.groupBy === undefined) {
+    return level.locks.some(({ kind }) => kind === 'aggregate')
+      ? ['An aggregate lock is set, but the query has no GROUP BY']
+      : [];
+  }
+  const { keys, aggregates } = level.groupBy;
+  const found = besideGroupBy(spec);
+  /** Whether `ref` is a text or date column. */
+  const notNumber = (where: string, ref: ColumnRef): boolean => {
+    const type = tables
+      .find(({ name }) => name === ref.table)
+      ?.columns.find(({ name }) => name === ref.column)?.type;
+    if (type === undefined) found.push(`${where} names ${nameOf(ref)}, which is not a column`);
+    return type === 'text' || type === 'date';
+  };
+  for (const key of keys) {
+    const name = nameOf(key);
+    if (notNumber('A GROUP BY key', key) && key.divideBy !== undefined) {
+      found.push(`The GROUP BY key ${name} is divided, which needs an integer column`);
+    }
+    // PostgreSQL drops a key with one value from the order it needs, and the
+    // model would not. It reads IN with one value as "=".
+    const equal = equalTo(level.joins, key);
+    const fixed = level.filters.find(
+      (filter) =>
+        equal.has(nameOf(filter)) &&
+        filter.expression === undefined &&
+        (filter.op === '=' || (filter.op === 'in' && filter.values.length === 1)),
+    );
+    if (fixed !== undefined) {
+      found.push(
+        `The GROUP BY key ${name} has one value in every row, from the filter on ${nameOf(fixed)}`,
+      );
+    }
+  }
+  for (const { fn, column } of aggregates) {
+    if (column === undefined) continue;
+    if (notNumber(`The aggregate ${fn}`, column) && (fn === 'sum' || fn === 'avg')) {
+      found.push(`The aggregate ${fn} reads ${nameOf(column)}, which is not a number column`);
+    }
+  }
+  keys.forEach((two, i) => {
+    for (const one of keys.slice(0, i)) found.push(...pairProblems(spec, one, two));
+  });
   return found;
 }
 
@@ -227,7 +342,7 @@ function levelProblems(spec: Spec): string[] {
     if (match === undefined) found.push(`${where} names ${name}.${wanted}, which is not a column`);
     return match;
   };
-  for (const ref of level.select) column('select', ref);
+  for (const ref of level.select ?? []) column('select', ref);
   for (const filter of level.filters) {
     const type = column('A filter', filter)?.type;
     if (type === undefined) continue;
@@ -301,7 +416,7 @@ function levelProblems(spec: Spec): string[] {
   if (level.limit !== undefined && hasStatistics({ tables })) {
     found.push('A level with a LIMIT has no statistics object');
   }
-  return [...found, ...subqueryProblems(spec)];
+  return [...found, ...subqueryProblems(spec), ...groupProblems(spec)];
 }
 
 /** What the schema cannot check: names, references and ranges. */

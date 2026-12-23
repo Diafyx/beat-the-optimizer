@@ -687,3 +687,41 @@ describe('measure with subqueries (ADR 0008, rule 8)', () => {
     expect(uniqueOn('c_id')).toContain('(SELECT DISTINCT "b"."c_id" FROM "b"');
   });
 });
+
+describe('measure with a GROUP BY', () => {
+  it('counts the different keys of the rows of the join, dividing as the query does', () => {
+    const groupBy = {
+      keys: [
+        { table: 'c', column: 'day' },
+        { table: 'a', column: 'id', divideBy: 100 },
+      ],
+      aggregates: [{ fn: 'count' as const }],
+      ordered: true,
+    };
+    const { sql, cardinalities } = record({ ...three, groupBy });
+    const [last] = sql.slice(-1);
+    expect(last).toBe(
+      'SELECT count(*) FROM (SELECT DISTINCT "c"."day", "a"."id" / 100 FROM "a", "b", "c"' +
+        ' WHERE "a"."id" = "b"."a_id" AND "b"."id" = "c"."b_id"' +
+        ` AND "a"."id" < 10 AND "c"."day" > '2024-06-30') AS "groups"`,
+    );
+    expect(cardinalities.groups).toBe(sql.length);
+    expect(record(three).cardinalities).not.toHaveProperty('groups');
+  });
+
+  it('counts the groups of one table with no filter', () => {
+    const { sql } = record({
+      tables: [{ name: 'a', filters: [], indexes: [] }],
+      joins: [],
+      groupBy: {
+        keys: [{ table: 'a', column: 'id' }],
+        aggregates: [{ fn: 'count' }],
+        ordered: false,
+      },
+    });
+    expect(sql).toEqual([
+      'SELECT count(*) FROM "a"',
+      'SELECT count(*) FROM (SELECT DISTINCT "a"."id" FROM "a") AS "groups"',
+    ]);
+  });
+});

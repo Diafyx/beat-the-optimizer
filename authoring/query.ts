@@ -3,19 +3,27 @@
  * SQL that PostgreSQL plans is the SQL the level shows. The spec must be valid.
  */
 import type {
+  Aggregate,
   Cardinalities,
   ColumnRef,
   FilterKind,
+  GroupBy,
+  GroupKey,
   Index,
   Scoring,
   Subquery,
 } from '../src/engine/level.ts';
-import { condition, type Query } from './counts.ts';
+import { condition, divided, type Query } from './counts.ts';
 import { at } from './generate.ts';
 import { scoresIndexOnly, subqueryOf, type Spec, type TableSpec } from './spec.ts';
 
 /** Names are not quoted, so the SQL reads as written; see docs/level-spec.md. */
 const ref = ({ table, column }: ColumnRef): string => `${table}.${column}`;
+
+const keySql = (key: GroupKey): string => divided(ref(key), key.divideBy);
+
+const aggregateSql = ({ fn, column }: Aggregate): string =>
+  `${fn}(${column === undefined ? '*' : ref(column)})`;
 
 /** The join predicates of `table`, with `other` or with any table, each written with `table` first. */
 const joinsOf = ({ level }: Spec, table: string, other?: string): string[] =>
@@ -62,9 +70,10 @@ const whereLines = (conditions: readonly (readonly string[])[]): string[] =>
     }),
   );
 
-/** The level's `sql`: its query, one clause per line. */
-export function levelSql(spec: Spec): string {
-  const { select, subqueries = [], orderBy, limit } = spec.level;
+/** The level's query, one clause per line. `byKeys`: whether it has ORDER BY on its GROUP BY's keys. */
+function querySql(spec: Spec, byKeys: boolean): string {
+  const { select = [], subqueries = [], groupBy, orderBy, limit } = spec.level;
+  const keys = (groupBy?.keys ?? []).map(keySql);
   const filters = (inside: string | undefined): string[][] =>
     spec.level.filters
       .filter(({ table }) =>
@@ -83,13 +92,35 @@ export function levelSql(spec: Spec): string {
     ]),
   ];
   return [
-    `SELECT ${select.map(ref).join(', ')}`,
+    `SELECT ${[...select.map(ref), ...keys, ...(groupBy?.aggregates ?? []).map(aggregateSql)].join(', ')}`,
     ...from(spec),
     ...whereLines(where),
+    ...(groupBy === undefined ? [] : [`GROUP BY ${keys.join(', ')}`]),
+    ...(byKeys ? [`ORDER BY ${keys.join(', ')}`] : []),
     ...(orderBy === null ? [] : [`ORDER BY ${ref(orderBy)}`]),
     ...(limit === undefined ? [] : [`LIMIT ${String(limit)}`]),
   ].join('\n');
 }
+
+/** The level's `sql`: its query, one clause per line. */
+export const levelSql = (spec: Spec): string =>
+  querySql(spec, spec.level.groupBy?.ordered === true);
+
+/**
+ * The statements that run the level's query with a hash aggregate, to see
+ * whether its hash table fits in memory (ADR 0009, rule 6). They need one
+ * session, and the last one returns the plan that ran.
+ *
+ * PostgreSQL avoids what is off wherever it can. A sorted aggregate needs a
+ * sort or an index scan, and a hash aggregate neither, so it hashes. A hash
+ * aggregate would need a sort for the ORDER BY too, so the query runs without
+ * it. That changes neither the rows it groups nor its hash table.
+ */
+export const hashAggregateSql = (spec: Spec): string[] => [
+  'SET enable_sort = off',
+  'SET enable_indexscan = off',
+  `EXPLAIN (ANALYZE, FORMAT JSON) ${querySql(spec, false)}`,
+];
 
 /** A table's `filter` in the level file: its filters, for display, or null if it has none. */
 export function tableFilter(spec: Spec, table: string): string | null {
@@ -118,16 +149,19 @@ function filterKind(spec: Spec, table: string, column: string): FilterKind | nul
 
 /**
  * A table's indexes as the level file has them. If some index of the level has
- * two columns, the query has a subquery or a table has a statistics object,
- * each one also says whether it covers the query: whether it has every column
- * of its table that the query uses (ADR 0007, rule 5, ADR 0008, rule 6, and
- * ADR 0010, rule 7).
+ * two columns, the query has a subquery or a GROUP BY, or a table has a
+ * statistics object, each one also says whether it covers the query: whether
+ * it has every column of its table that the query uses, the keys and what the
+ * aggregates read included (ADR 0007, rule 5, ADR 0008, rule 6, ADR 0009, rule
+ * 9, and ADR 0010, rule 7).
  */
 export function levelIndexes(spec: Spec, { name: table, indexes }: TableSpec): Index[] {
   if (!scoresIndexOnly(spec)) return indexes.map(({ name, column }) => ({ name, column }));
-  const { select, filters, joins, orderBy } = spec.level;
+  const { select = [], filters, joins, groupBy, orderBy } = spec.level;
   const used = [
     ...select,
+    ...(groupBy?.keys ?? []),
+    ...(groupBy?.aggregates ?? []).flatMap(({ column }) => column ?? []),
     ...filters,
     ...joins.flatMap(({ left, right }) => [left, right]),
     ...(orderBy === null ? [] : [orderBy]),
@@ -153,7 +187,11 @@ export function subqueryField(spec: Spec, table: string): { readonly subquery?: 
   return subquery === undefined ? {} : { subquery };
 }
 
-/** The tables, filters, join predicates and subqueries that `measure` counts. */
+/** The `groupBy` field: there only if the query has a GROUP BY. */
+export const groupByField = ({ level: { groupBy } }: Spec): { readonly groupBy?: GroupBy } =>
+  groupBy === undefined ? {} : { groupBy };
+
+/** The tables, filters, join predicates, subqueries and GROUP BY that `measure` counts. */
 export function query(spec: Spec): Query {
   return {
     tables: spec.tables.map((table) => ({
@@ -163,6 +201,7 @@ export function query(spec: Spec): Query {
       indexes: levelIndexes(spec, table),
     })),
     joins: spec.level.joins,
+    ...groupByField(spec),
   };
 }
 
@@ -179,6 +218,7 @@ export function scoring(spec: Spec, cardinalities: Cardinalities): Scoring {
     })),
     joins,
     orderBy,
+    ...groupByField(spec),
     ...(limit === undefined ? {} : { limit }),
     cardinalities,
   };

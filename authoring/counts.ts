@@ -1,8 +1,9 @@
 /**
  * Measures a level's true cardinalities (docs/level-format.md, Cardinalities)
  * on the generated data: one count query for every entry rule 4 requires, run
- * by the caller, for indexes on two columns those of ADR 0007, rule 9, and for
- * subqueries those of ADR 0008, rule 8. With a LIMIT, measureStops measures the
+ * by the caller, for indexes on two columns those of ADR 0007, rule 9, for
+ * subqueries those of ADR 0008, rule 8, and for a GROUP BY its groups (ADR 0009,
+ * rule 9). With a LIMIT, measureStops measures the
  * stops the same way, after one query that finds each stop's row (ADR 0006,
  * rule 8).
  */
@@ -11,6 +12,7 @@ import { canLookUp, indexColumns, isSkipScan } from '../src/engine/indexes.ts';
 import type {
   Cardinalities,
   ColumnRef,
+  GroupBy,
   Index,
   IndexCardinality,
   JoinPredicate,
@@ -36,6 +38,8 @@ export interface QueryTable {
 export interface Query {
   readonly tables: readonly QueryTable[];
   readonly joins: readonly JoinPredicate[];
+  /** The query's GROUP BY, if it has one. */
+  readonly groupBy?: GroupBy;
 }
 
 const column = ({ table, column: name }: ColumnRef): string => `${quote(table)}.${quote(name)}`;
@@ -57,6 +61,10 @@ export function condition(target: string, filter: Filter): string {
     ? `${operand} IN (${filter.values.map(literal).join(', ')})`
     : `${operand} ${filter.op} ${literal(filter.value)}`;
 }
+
+/** A GROUP BY key as SQL, on `target`, its column as SQL: the column, or the column divided. */
+export const divided = (target: string, divideBy: number | undefined): string =>
+  divideBy === undefined ? target : `${target} / ${String(divideBy)}`;
 
 const filterSql = (table: string, filter: Filter): string =>
   condition(column({ table, column: filter.column }), filter);
@@ -241,6 +249,17 @@ class Counter {
 }
 
 /**
+ * The groups of `groupBy`: the different values of its keys among the rows of
+ * the join of every table. PostgreSQL divides here as it does in the query.
+ */
+function measureGroups(counter: Counter, tables: readonly string[], { keys }: GroupBy): number {
+  const { from, predicates, filters } = counter.rows(tables);
+  const selected = keys.map((key) => divided(column(key), key.divideBy)).join(', ');
+  const groups = selectSql(`DISTINCT ${selected}`, from, [...predicates, ...filters]);
+  return counter.number(selectSql('count(*)', [`(${groups}) AS "groups"`], []));
+}
+
+/**
  * What a nested loop compares to find the first match of each row of `outer`
  * in a subquery's `table` (ADR 0008, rule 3). Each outer row with a match
  * compares the table's filtered rows, in storage order, up to it. The others
@@ -414,6 +433,15 @@ export function measure(query: Query, count: (sql: string) => number): Cardinali
           ),
         }
       : {}),
+    ...(query.groupBy === undefined
+      ? {}
+      : {
+          groups: measureGroups(
+            counter,
+            query.tables.map(({ name }) => name),
+            query.groupBy,
+          ),
+        }),
   };
 }
 

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import type { GroupBy } from '../src/engine/level.ts';
 import { at } from './generate.ts';
-import { levelIndexes, levelSql, query, scoring, tableFilter } from './query.ts';
+import { hashAggregateSql, levelIndexes, levelSql, query, scoring, tableFilter } from './query.ts';
 import { parseSpec, type Spec } from './spec.ts';
 
 const example = parseSpec(
@@ -387,5 +388,67 @@ describe('a query with subqueries', () => {
     const counts = { scans: [], joins: [], lookups: [] };
     expect(query(notExists).tables.map(({ subquery }) => subquery)).toEqual(subqueries);
     expect(scoring(notExists, counts).tables.map(({ subquery }) => subquery)).toEqual(subqueries);
+  });
+});
+
+describe('a query with a GROUP BY', () => {
+  const spec = parseSpec(
+    readFileSync(new URL('fixtures/group-by-spec.yaml', import.meta.url), 'utf8'),
+  );
+  /** The example with another GROUP BY. */
+  const groupedBy = (groupBy: GroupBy): Spec => ({ ...spec, level: { ...spec.level, groupBy } });
+  const store = { table: 'sales', column: 'store_id' };
+  const lines = [
+    'SELECT stores.region, sales.amount_cents / 1000, count(*), sum(sales.amount_cents)',
+    'FROM stores',
+    'JOIN sales ON sales.store_id = stores.store_id',
+    'WHERE stores.region <= 3',
+    'GROUP BY stores.region, sales.amount_cents / 1000',
+  ];
+
+  it('selects the keys, then the aggregates, and orders by the keys', () => {
+    const ordered = [...lines, 'ORDER BY stores.region, sales.amount_cents / 1000'];
+    expect(levelSql(spec)).toBe(ordered.join('\n'));
+  });
+
+  it('writes each aggregate, and no ORDER BY without one', () => {
+    const functions = ['count', 'sum', 'min', 'max', 'avg'] as const;
+    const aggregates = functions.map((fn) => ({ fn, column: store }));
+    const sql = levelSql(groupedBy({ keys: [store], aggregates, ordered: false })).split('\n');
+    expect(sql[0]).toBe(
+      'SELECT sales.store_id, count(sales.store_id), sum(sales.store_id), min(sales.store_id), max(sales.store_id), avg(sales.store_id)',
+    );
+    expect(sql.at(-1)).toBe('GROUP BY sales.store_id');
+  });
+
+  it('hashes with sorts and index scans off, and without the ORDER BY', () => {
+    expect(hashAggregateSql(spec)).toEqual([
+      'SET enable_sort = off',
+      'SET enable_indexscan = off',
+      `EXPLAIN (ANALYZE, FORMAT JSON) ${lines.join('\n')}`,
+    ]);
+  });
+
+  it('covers the query only with every key and every column an aggregate reads', () => {
+    const covers = (changed: Spec) =>
+      changed.tables.flatMap((table) => levelIndexes(changed, table).map((index) => index.covers));
+    // stores_pkey, then sales on (store_id, amount_cents) and on store_id.
+    expect(covers(spec)).toEqual([false, true, false]);
+    const count = { fn: 'count' } as const;
+    const key = { table: 'stores', column: 'store_id' };
+    const one = groupedBy({ keys: [key], aggregates: [count], ordered: true });
+    expect(covers({ ...one, level: { ...one.level, filters: [] } })).toEqual([true, true, true]);
+    const id = { fn: 'max', column: { table: 'sales', column: 'sale_id' } } as const;
+    expect(covers(groupedBy({ keys: [key], aggregates: [id], ordered: true }))).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it('tells measure and the cost model how the query groups', () => {
+    const counts = { scans: [], joins: [], lookups: [], groups: 1 };
+    expect(query(spec).groupBy).toEqual(spec.level.groupBy);
+    expect(scoring(spec, counts).groupBy).toEqual(spec.level.groupBy);
   });
 });

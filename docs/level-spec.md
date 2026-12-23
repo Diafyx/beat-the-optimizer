@@ -136,11 +136,12 @@ Weights need not add up to 100. A `weighted` column of 1,000 rows with weights
 | `id`          | string                   | The level's stable slug, such as `one-customer`                                                             |
 | `title`       | string                   | Shown as the level's name                                                                                   |
 | `story`       | array of strings         | Paragraphs shown before the puzzle                                                                          |
-| `select`      | array of column refs     | The columns the query returns                                                                               |
+| `select`      | array of column refs     | The columns the query returns; left out with a `groupBy`                                                    |
 | `filters`     | array of filters         | Predicates on one column each; a row must pass all of them                                                  |
 | `joins`       | array of join predicates | Equality predicates `{ left, right }` between tables, one or two per pair, as in level files                |
 | `subqueries`  | array, optional          | The tables that an `EXISTS` or a `NOT EXISTS` reads: see [Subqueries](#subqueries)                          |
-| `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending                                                                    |
+| `groupBy`     | object, optional         | The query's `GROUP BY`: see [GROUP BY](#group-by)                                                           |
+| `orderBy`     | column ref or `null`     | The query's `ORDER BY` column, ascending; `null` with a `groupBy`                                           |
 | `limit`       | integer, optional        | The query's `LIMIT`; the level file is then format 2 ([ADR 0006](adr/0006-score-limit-where-plans-stop.md)) |
 | `locks`       | array of locks           | As in [level files](level-format.md#locks)                                                                  |
 | `stats`       | array of column refs     | The columns whose statistics the player is shown; the others have `stats: null`                             |
@@ -220,6 +221,39 @@ WHERE customers.city = 'lisbon'
   )
 ```
 
+### GROUP BY
+
+`groupBy` gives the query a `GROUP BY`. The level file is then format 5
+([ADR 0009](adr/0009-score-group-by-by-the-sort-it-needs.md)), and the fields are
+those of the [level file](level-format.md#group-by): one or two `keys`, one or
+more `aggregates`, and `ordered`, whether the query has an `ORDER BY` on the keys.
+
+```yaml
+groupBy:
+  keys:
+    - { table: stores, column: region }
+    - { table: sales, column: amount_cents, divideBy: 1000 }
+  aggregates:
+    - { fn: count }
+    - { fn: sum, column: { table: sales, column: amount_cents } }
+  ordered: true
+orderBy: null
+```
+
+The query returns the keys, then the aggregates, so the level has no `select`:
+
+```sql
+SELECT stores.region, sales.amount_cents / 1000, count(*), sum(sales.amount_cents)
+FROM stores
+JOIN sales ON sales.store_id = stores.store_id
+GROUP BY stores.region, sales.amount_cents / 1000
+ORDER BY stores.region, sales.amount_cents / 1000
+```
+
+A key with `divideBy` puts values in bands. PostgreSQL rounds the division towards
+zero, so the band 0 has the values from -999 to 999 here, twice as many as the
+others.
+
 ## Checks
 
 Loading a spec checks the schema, then:
@@ -244,6 +278,18 @@ Loading a spec checks the schema, then:
   10,000 if any. Its name is unique among the statistics objects of the spec;
 - a level with a `limit` has no index on two columns, no subquery and no
   statistics object;
+- a level with a `groupBy` has `orderBy: null`, no `select`, no `limit`, no
+  subquery and no statistics object ([ADR 0010](adr/0010-show-extended-statistics.md),
+  rule 7). An `aggregate` lock needs a `groupBy`;
+- every key and every column an aggregate reads is a column. `divideBy` needs an
+  `integer` or `bigint` column, and so do `sum` and `avg`;
+- two keys are different columns, and no join makes them equal. If both are
+  columns of one table, with no `divideBy`, neither has a unique index of its own:
+  PostgreSQL 18 would drop the other key, which the first one decides
+  (`remove_useless_groupby_columns`);
+- no filter gives a key a single value, with `=` or an `IN` of one value, on its
+  column or on one that a join makes equal to it. PostgreSQL drops such a key from
+  the order it needs, and the model would not;
 - each of `subqueries` names a different table, joined to exactly one other
   table, which no subquery reads. `select` and `orderBy` don't name it.
 
@@ -266,14 +312,14 @@ repeats a value.
 
 The authoring pipeline runs `load.sql`, then `ANALYZE`, then
 `after-analyze.sql`. If some index has two columns, the query has a subquery or a
-table has a statistics object, it runs `VACUUM ANALYZE` instead, so that an
-index-only scan visits only pages that `afterAnalyze` changed. A unique index on
+`GROUP BY`, or a table has a statistics object, it runs `VACUUM ANALYZE` instead,
+so that an index-only scan visits only pages that `afterAnalyze` changed. A unique index on
 repeated values, or repeated pairs of them, fails before anything is written.
 
 ## Authoring
 
 `npm run author-level` writes `levels/<name>.json` for each
-`levels/specs/<name>.yaml`, and the seven example levels in `authoring/fixtures/`
+`levels/specs/<name>.yaml`, and the eight example levels in `authoring/fixtures/`
 from their specs, so that changes to the pipeline run against PostgreSQL even
 without levels. `limit-spec.yaml` has a `LIMIT`; a unit test measures its
 stops on the generated rows too, and compares them with the ones PostgreSQL
@@ -281,7 +327,8 @@ measured in `limit-level.json`. `two-column-index-spec.yaml` has indexes on two
 columns, `exists-spec.yaml` an `EXISTS` and `not-exists-spec.yaml` a
 `NOT EXISTS`, and unit tests compare their counts in the same way.
 `statistics-spec.yaml` has statistics objects, and a unit test works them out
-again from the generated rows.
+again from the generated rows. `group-by-spec.yaml` has a `GROUP BY`, whose groups
+a unit test counts again.
 `star-spec.yaml` has four tables. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
@@ -291,8 +338,8 @@ variables of a superuser. It:
 2. for each spec, drops and recreates the schema `authoring`, and loads
    `load.sql` there;
 3. runs `ANALYZE` on the tables, then `after-analyze.sql`. In a level with an
-   index on two columns, a subquery or a statistics object, it runs `CHECKPOINT`
-   and `VACUUM ANALYZE` instead of `ANALYZE`. `VACUUM` doesn't mark a page as
+   index on two columns, a subquery, a `GROUP BY` or a statistics object, it runs
+   `CHECKPOINT` and `VACUUM ANALYZE` instead of `ANALYZE`. `VACUUM` doesn't mark a page as
    visible while a checkpoint writes it, so authoring fails if a page with rows is left unmarked;
 4. reads the PostgreSQL version, the settings, the statistics of the
    `level.stats` columns, `EXPLAIN (FORMAT JSON)` of the level's query, and the
@@ -310,12 +357,17 @@ variables of a superuser. It:
    [ADR 0008](adr/0008-score-exists-and-not-exists.md), rule 8 lists. Window
    functions find each outer row's first match: in storage order for `compared`,
    and in index order for `fetched`.
+   With a `GROUP BY`, it counts the groups, the different values of the keys in the
+   rows of the join.
    With statistics objects, it reads what `ANALYZE` built for each one from
    `pg_statistic_ext_data`: see
    [What PostgreSQL stores for a statistics object](#what-postgresql-stores-for-a-statistics-object);
 5. builds the level in [`authoring/level.ts`](../authoring/level.ts), with
    costs from the engine, fails if it breaks any rule of the
-   [level format](level-format.md), and writes it formatted by Prettier.
+   [level format](level-format.md), and writes it formatted by Prettier. If the
+   best plan uses a hash aggregate, it first checks that the hash table fits in
+   memory: see
+   [When PostgreSQL groups in another way](#when-postgresql-groups-in-another-way).
 
 The [Authoring workflow](../.github/workflows/authoring.yml) runs it twice
 against PostgreSQL 18, pinned by digest, and fails if the two runs differ. Its
@@ -359,8 +411,8 @@ level should not rely on both.
 
 ### When PostgreSQL reads an index in another way
 
-In a level with an index on two columns, a subquery or a statistics object, the
-model scores an index that covers the query as index-only, and every other index
+In a level with an index on two columns, a subquery, a `GROUP BY` or a statistics
+object, the model scores an index that covers the query as index-only, and every other index
 as one that visits the table for each match. Authoring fails with
 `PostgreSQL reads … through …, but the level scores it as …` if PostgreSQL's plan does something else:
 
@@ -368,8 +420,8 @@ as one that visits the table for each match. Authoring fails with
   This should be rare: the pipeline has just run `VACUUM`, so the planner expects
   an index-only scan to skip the table. Make the query need a column the index
   doesn't have, or drop the index.
-- An Index Only Scan in a level with one-column indexes only, no subquery and no
-  statistics object has no rule to score it. Add a column to `select` that the
+- An Index Only Scan in a level with one-column indexes only, no subquery, no
+  `GROUP BY` and no statistics object has no rule to score it. Add a column to `select` that the
   index doesn't have.
 
 Authoring also fails if an index nested loop's lookup would have to search in
@@ -394,6 +446,38 @@ rule 9):
   matches for each outer row make an index scan more likely.
 - `PostgreSQL runs a subquery as a filter, a SubPlan`: it didn't turn the subquery
   into a join. The queries that the pipeline writes should always become one.
+
+### When PostgreSQL groups in another way
+
+PostgreSQL's plan for a `GROUP BY` ends with a HashAggregate or a GroupAggregate,
+with or without a Sort over it. Authoring fails if PostgreSQL does something else
+([ADR 0009](adr/0009-score-group-by-by-the-sort-it-needs.md), rule 11):
+
+- `PostgreSQL sorts the rows of the GROUP BY with an Incremental Sort …`: the rows
+  come in order of one key, and PostgreSQL sorts each run of it by the other. Drop
+  the index that gives this order, or make one on both keys.
+- `PostgreSQL groups by …, but the keys of the GROUP BY are …`: PostgreSQL dropped a
+  key that the others decide. The checks of the spec refuse the cases we know:
+  a unique index on a key next to another key of its table, and a key with a single
+  value. Change the keys, or drop the unique index.
+- `PostgreSQL groups rows with Aggregate below the top of the plan …`,
+  `… PostgreSQL's plan has … where its aggregate should be …`,
+  `… with the strategy …` and `… with a Group node …`: PostgreSQL 18 should never
+  plan the pipeline's queries like this. It groups after every join, uses `Plain`
+  only without a `GROUP BY`, `Mixed` only for grouping sets, and a Group node only
+  without an aggregate. If one of these appears, the pipeline has to change, not
+  the spec.
+- `The best plan uses a hash aggregate, but its hash table is larger than memory …`:
+  PostgreSQL would write rows to disk, which the model never charges for (rule 6).
+  Make fewer groups, or return fewer aggregates, until the hash table fits in
+  `work_mem` × `hash_mem_multiplier`, 8 MB by default. Or make the best plan one
+  with a sorted aggregate, with an index in order of the keys.
+
+For the last check, the pipeline runs the level's query again with
+`EXPLAIN (ANALYZE, FORMAT JSON)`, and reads `HashAgg Batches`, which is 1 when the
+hash table fits. It turns `enable_sort` and `enable_indexscan` off so that
+PostgreSQL hashes, and leaves out the `ORDER BY`, which doesn't change the hash
+table. These settings end with the check, and the level file doesn't record them.
 
 ### When PostgreSQL chooses a bushy plan
 

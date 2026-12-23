@@ -97,6 +97,7 @@ jobs:
             authoring/fixtures/exists-level.json
             authoring/fixtures/not-exists-level.json
             authoring/fixtures/statistics-level.json
+            authoring/fixtures/group-by-level.json
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

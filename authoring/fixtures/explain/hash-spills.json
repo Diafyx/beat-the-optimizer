@@ -1,0 +1,47 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Hashed",
+      "Partial Mode": "Simple",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 88906.0,
+      "Total Cost": 99687.3,
+      "Plan Rows": 500000,
+      "Plan Width": 16,
+      "Actual Startup Time": 310.4,
+      "Actual Total Time": 602.9,
+      "Actual Rows": 500000.0,
+      "Actual Loops": 1,
+      "Disabled": false,
+      "Group Key": ["store_id"],
+      "Planned Partitions": 8,
+      "HashAgg Batches": 9,
+      "Peak Memory Usage": 8241,
+      "Disk Usage": 20480,
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "sales",
+          "Alias": "sales",
+          "Startup Cost": 0.0,
+          "Total Cost": 15406.0,
+          "Plan Rows": 1000000,
+          "Plan Width": 8,
+          "Actual Startup Time": 0.02,
+          "Actual Total Time": 55.1,
+          "Actual Rows": 1000000.0,
+          "Actual Loops": 1,
+          "Disabled": false
+        }
+      ]
+    },
+    "Planning Time": 0.2,
+    "Triggers": [],
+    "Execution Time": 640.2
+  }
+]

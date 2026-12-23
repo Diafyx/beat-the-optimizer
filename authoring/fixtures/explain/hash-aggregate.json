@@ -1,0 +1,90 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Sort",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 227.6,
+      "Total Cost": 233.3,
+      "Plan Rows": 2300,
+      "Plan Width": 24,
+      "Disabled": false,
+      "Sort Key": ["stores.region", "((sales.amount_cents / 1000))"],
+      "Plans": [
+        {
+          "Node Type": "Aggregate",
+          "Strategy": "Hashed",
+          "Partial Mode": "Simple",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 82.2,
+          "Total Cost": 99.4,
+          "Plan Rows": 2300,
+          "Plan Width": 24,
+          "Disabled": false,
+          "Group Key": ["stores.region", "(sales.amount_cents / 1000)"],
+          "Planned Partitions": 0,
+          "Plans": [
+            {
+              "Node Type": "Hash Join",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Join Type": "Inner",
+              "Startup Cost": 1.67,
+              "Total Cost": 64.9,
+              "Plan Rows": 2300,
+              "Plan Width": 12,
+              "Disabled": false,
+              "Inner Unique": true,
+              "Hash Cond": "(sales.store_id = stores.store_id)",
+              "Plans": [
+                {
+                  "Node Type": "Seq Scan",
+                  "Parent Relationship": "Outer",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Relation Name": "sales",
+                  "Alias": "sales",
+                  "Startup Cost": 0.0,
+                  "Total Cost": 47.0,
+                  "Plan Rows": 3000,
+                  "Plan Width": 8,
+                  "Disabled": false
+                },
+                {
+                  "Node Type": "Hash",
+                  "Parent Relationship": "Inner",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 1.38,
+                  "Total Cost": 1.38,
+                  "Plan Rows": 23,
+                  "Plan Width": 8,
+                  "Disabled": false,
+                  "Plans": [
+                    {
+                      "Node Type": "Seq Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Relation Name": "stores",
+                      "Alias": "stores",
+                      "Startup Cost": 0.0,
+                      "Total Cost": 1.38,
+                      "Plan Rows": 23,
+                      "Plan Width": 8,
+                      "Disabled": false,
+                      "Filter": "(region <= 3)"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
