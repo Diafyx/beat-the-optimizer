@@ -240,6 +240,21 @@ describe('renderRun', () => {
     ]);
   });
 
+  it('says how the Optimizer grouped the rows, only with a GROUP BY (ADR 0009)', () => {
+    const above = (level: Level): string[] => {
+      const why = runPlan(level, level.costs.bestPlan).querySelector('.why');
+      const parts = [...(why?.children ?? [])];
+      const explanation = parts.findIndex((part) => part.classList.contains('explanation'));
+      return parts.slice(0, explanation).map(text);
+    };
+    expect(above(readFile('tests/fixtures/group-by-level.json'))).toEqual([
+      'Why?',
+      'What the Optimizer did',
+      'It grouped the rows like this: put each row in its group’s bucket, then sort the groups (hash aggregate, then sort).',
+    ]);
+    expect(above(read('needle'))).toEqual(['Why?', 'What the Optimizer did']);
+  });
+
   it('names the step that makes the rows of an EXISTS unique (ADR 0008)', () => {
     const level = readFile('tests/fixtures/exists-level.json');
     const items = [

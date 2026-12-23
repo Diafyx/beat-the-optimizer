@@ -131,6 +131,30 @@ export const NOT_EXISTS_LEVEL = 'authoring/fixtures/not-exists-level.json';
 /** The hand-written example with extended statistics. It is not one of the game's levels. */
 export const STATISTICS_LEVEL = 'tests/fixtures/statistics-level.json';
 
+/** The hand-written example with a GROUP BY. It is not one of the game's levels. */
+export const GROUP_BY_LEVEL = 'tests/fixtures/group-by-level.json';
+
+/**
+ * GROUP_BY_LEVEL with two keys that are hard to fit on a narrow screen: long
+ * names with no space to wrap at, and one divided by a number.
+ */
+export function withLongKeys(level: Level): Level {
+  const table = 'orders_of_the_last_twelve_months';
+  const long = JSON.parse(
+    JSON.stringify(level)
+      .replaceAll('orders', table)
+      .replaceAll('customer_id', 'shipping_address_country_id'),
+  ) as Level;
+  if (long.groupBy === undefined) throw new Error('The level has no GROUP BY');
+  return {
+    ...long,
+    groupBy: {
+      ...long.groupBy,
+      keys: [...long.groupBy.keys, { table, column: 'order_id', divideBy: 100_000 }],
+    },
+  };
+}
+
 /**
  * A second statistics object for the first table of STATISTICS_LEVEL that is
  * hard to fit on a narrow screen: three columns, a long name, long values with

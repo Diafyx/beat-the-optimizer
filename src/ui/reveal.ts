@@ -1,18 +1,23 @@
 /**
- * The reveal after a run: the Optimizer's worst row estimate, when it was
- * off by 3 times or more. It compares each scan and join in PostgreSQL's
- * EXPLAIN with the true counts, so it reads `optimizer` and `cardinalities`,
- * and is only called once the player has run a plan (docs/level-format.md).
+ * The reveal after a run: the Optimizer's worst estimate, when it was off by 3
+ * times or more, and how it grouped the rows for a GROUP BY. It compares each
+ * scan, join and aggregate in PostgreSQL's EXPLAIN with the true counts, so it
+ * reads `optimizer` and `cardinalities`, and is only called once the player has
+ * run a plan (docs/level-format.md).
  */
 import type { ExplainNode, Level } from '../engine/index.ts';
 import { formatCount } from './format.ts';
+import { groupCount, groupWords } from './group-words.ts';
 
 /** How far off an estimate must be to be shown. */
 export const WRONG_BY = 3;
 
 export interface Miss {
-  /** A table, or the tables of a join, such as `orders` or `orders and customers`. */
-  readonly what: string;
+  /**
+   * A table, or the tables of a join, such as `orders` or `orders and
+   * customers`; null for the groups of a GROUP BY.
+   */
+  readonly what: string | null;
   readonly expected: number;
   readonly actual: number;
 }
@@ -28,15 +33,18 @@ const factor = ({ expected, actual }: Miss): number =>
   Math.max(expected, actual) / Math.max(Math.min(expected, actual), 1);
 
 /**
- * The scan or join whose estimate was furthest off, if it was off by
+ * The scan, join or aggregate whose estimate was furthest off, if it was off by
  * {@link WRONG_BY} or more; on a tie, the deeper one. Scans and joins on the
  * inner side of a nested loop are left out: their estimates are per loop.
  */
 export function worstMiss(level: Level): Miss | null {
-  const { scans, joins } = level.cardinalities;
+  const { scans, joins, groups } = level.cardinalities;
   const misses: Miss[] = [];
   const walk = (node: ExplainNode, inner: boolean): void => {
     if (inner) return;
+    if (groups !== undefined && node.nodeType === 'Aggregate') {
+      misses.push({ what: null, expected: node.estimatedRows, actual: groups });
+    }
     const scan = scans.find(({ table }) => table === node.relation);
     if (scan !== undefined && node.nodeType.endsWith('Scan')) {
       misses.push({ what: scan.table, expected: node.estimatedRows, actual: scan.filtered });
@@ -63,5 +71,14 @@ const rows = (n: number): string => `${formatCount(n)} ${n === 1 ? 'row' : 'rows
 /** The reveal as a sentence, such as "The Optimizer expected 10 rows from orders. It got 10,000: 1,000× more." */
 export function describeMiss(miss: Miss): string {
   const way = miss.actual > miss.expected ? 'more' : 'fewer';
-  return `The Optimizer expected ${rows(miss.expected)} from ${miss.what}. It got ${formatCount(miss.actual)}: ${formatCount(Math.round(factor(miss)))}× ${way}.`;
+  const expected =
+    miss.what === null ? groupCount(miss.expected) : `${rows(miss.expected)} from ${miss.what}`;
+  return `The Optimizer expected ${expected}. It got ${formatCount(miss.actual)}: ${formatCount(Math.round(factor(miss)))}× ${way}.`;
 }
+
+/** How the Optimizer's plan groups the rows, as a sentence; empty without a GROUP BY. */
+export const describeGrouping = (level: Level): string[] =>
+  groupWords(level, level.optimizer.plan).map(
+    ({ what, term }) =>
+      `It grouped the rows like this: ${what.toLowerCase()} (${term.toLowerCase()}).`,
+  );

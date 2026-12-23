@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs';
 import type { Page, TestInfo } from '@playwright/test';
 import {
   EXISTS_LEVEL,
+  GROUP_BY_LEVEL,
   LAUNCH_NOON,
   LIMIT_LEVEL,
   NOT_EXISTS_LEVEL,
@@ -115,6 +116,23 @@ test.describe('accessibility @a11y', () => {
         ).toBe(false);
       });
     }
+
+    test(`a level with a GROUP BY at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await serveLevel(page, GROUP_BY_LEVEL);
+      await checkLevel(page, testInfo, 'needle', 'group-by', colorScheme);
+      // The question how to group the rows, which the review has passed.
+      await page.getByRole('button', { name: 'Change your plan' }).click();
+      await expect(page.locator('#builder-title')).toHaveText('How do you group the rows?');
+      expect(await blockingViolations(page, testInfo, `group-by-${colorScheme}-question`)).toEqual(
+        [],
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      ).toBe(false);
+    });
 
     test(`a level with extended statistics at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
       page,

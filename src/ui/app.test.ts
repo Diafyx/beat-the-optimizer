@@ -78,6 +78,17 @@ describe('start', () => {
     expect(root.hasAttribute('aria-busy')).toBe(false);
   });
 
+  it('gives the plan builder the Optimizer’s guess of the groups (ADR 0009)', async () => {
+    const grouped = JSON.parse(readFileSync('tests/fixtures/group-by-level.json', 'utf8')) as Level;
+    await start(root, '?level=needle', {
+      storage: memoryStorage(seen),
+      loaders: new Map([['needle', () => Promise.resolve(grouped)]]),
+    });
+    chooseSeqScan(root);
+    expect(text(root.querySelector('#builder-title'))).toBe('How do you group the rows?');
+    expect(text(root.querySelector('.guess'))).toBe('The Optimizer guesses 80,000 groups');
+  });
+
   it('says when today’s puzzle is a rerun (#135)', async () => {
     await start(root, '', { now: day(FIRST_ROUND), storage: memoryStorage(seen) });
     expect(root.querySelector('h2')?.textContent).toBe('Hash first');

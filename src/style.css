@@ -512,6 +512,11 @@ details.part > summary h3 {
   border-left: 3px solid var(--optimizer);
 }
 
+/* Over the answers, a guess about the question: the groups of a GROUP BY. */
+p.guess {
+  margin-bottom: 1rem;
+}
+
 /* The review: the plan, numbered like a starting grid. */
 .summary {
   margin: 0.75rem 0;

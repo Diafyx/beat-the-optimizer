@@ -6,11 +6,12 @@
  * times or more, the verdict, the timing tower and, folded away, why. Nothing
  * hidden before the run (docs/level-format.md) is read until the player races.
  */
-import { planCost, type GroupKey, type Level, type Operator, type Plan } from '../engine/index.ts';
+import { planCost, type Level, type Operator, type Plan } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount, formatRatio } from './format.ts';
+import { AGGREGATES, groupCount, keyNames } from './group-words.ts';
 import { scanName } from './index-words.ts';
-import { describeMiss, worstMiss } from './reveal.ts';
+import { describeGrouping, describeMiss, worstMiss } from './reveal.ts';
 import { joinName, subqueryOf } from './subquery-words.ts';
 
 /** Runs per puzzle. */
@@ -79,18 +80,12 @@ function operatorName(level: Level, operator: Operator): Child[] {
         operator.reason === 'groupBy'
           ? 'Sort for the GROUP BY on '
           : 'Sort the groups for the ORDER BY on ',
-        ...operator.keys.flatMap((key, i) => [...(i === 0 ? [] : [', ']), code(groupKey(key))]),
+        ...keyNames(operator.keys, ', '),
       ];
     case 'aggregate':
-      return [
-        `${operator.method === 'hash' ? 'Hash aggregate' : 'Group aggregate'} into ${formatCount(operator.rows)} ${operator.rows === 1 ? 'group' : 'groups'}`,
-      ];
+      return [`${AGGREGATES[operator.method]} into ${groupCount(operator.rows)}`];
   }
 }
-
-/** A GROUP BY key as the query writes it, such as `payments.amount_cents / 10000`. */
-const groupKey = ({ table, column, divideBy }: GroupKey): string =>
-  `${table}.${column}${divideBy === undefined ? '' : ` / ${String(divideBy)}`}`;
 
 /** How a win reads: by how much, as the share card writes it, or by a hair. */
 function win(yours: number, optimizer: number): string {
@@ -169,6 +164,7 @@ function result(
       { class: 'why' },
       el('summary', {}, 'Why?'),
       el('h4', {}, 'What the Optimizer did'),
+      ...describeGrouping(level).map((sentence) => el('p', {}, sentence)),
       el(
         'div',
         { class: 'explanation' },
