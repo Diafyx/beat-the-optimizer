@@ -15,7 +15,7 @@ import {
 } from '../progress.ts';
 import { el } from './dom.ts';
 import { renderLevel } from './level-view.ts';
-import { optimizerGuesses } from './guesses.ts';
+import { groupGuess, optimizerGuesses } from './guesses.ts';
 import { renderPlanBuilder } from './plan-builder.ts';
 import { shareText } from '../share.ts';
 import { renderRun } from './run.ts';
@@ -168,6 +168,7 @@ export async function start(
           run.setPlan(plan);
         },
         optimizerGuesses(level),
+        groupGuess(level),
       ),
       run.element,
       share.element,

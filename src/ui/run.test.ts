@@ -73,6 +73,7 @@ describe('renderRun', () => {
     ['the four-table example', 'authoring/fixtures/star-level.json'],
     ['the two-column index example', 'authoring/fixtures/two-column-index-level.json'],
     ['the EXISTS example', 'tests/fixtures/exists-level.json'],
+    ['the GROUP BY example', 'tests/fixtures/group-by-level.json'],
     ['the authored EXISTS example', 'authoring/fixtures/exists-level.json'],
     ['the authored NOT EXISTS example', 'authoring/fixtures/not-exists-level.json'],
   ])('in %s shows the engine’s costs for PostgreSQL’s plan and the best plan', (_, file) => {
@@ -197,6 +198,61 @@ describe('renderRun', () => {
     expect(items('orders_status_customer_id_idx', 'customers_pkey')[0]).toBe(
       'Index-only scan of orders through orders_status_customer_id_idx',
     );
+  });
+
+  it('names the aggregate and the sorts of a GROUP BY (ADR 0009)', () => {
+    const level = readFile('tests/fixtures/group-by-level.json');
+    const items = (plan: Plan): string[] =>
+      [...runPlan(level, plan).querySelectorAll('.operators li span:first-child')].map(text);
+    const seq = { first: { table: 'orders', access: 'seq' }, steps: [] } as const;
+    expect(items({ ...seq, aggregate: 'sorted' })).toEqual([
+      'Seq scan of orders',
+      'Sort for the GROUP BY on orders.customer_id',
+      'Group aggregate into 80,000 groups',
+    ]);
+    expect(items({ ...seq, aggregate: 'hash' })).toEqual([
+      'Seq scan of orders',
+      'Hash aggregate into 80,000 groups',
+      'Sort the groups for the ORDER BY on orders.customer_id',
+    ]);
+    const banded: Level = {
+      ...level,
+      groupBy: {
+        keys: [
+          { table: 'orders', column: 'customer_id', divideBy: 100 },
+          { table: 'orders', column: 'order_id' },
+        ],
+        aggregates: [{ fn: 'count' }],
+        ordered: false,
+      },
+      cardinalities: { ...level.cardinalities, groups: 1 },
+    };
+    expect(
+      [
+        ...runPlan(banded, { ...seq, aggregate: 'sorted' }).querySelectorAll(
+          '.operators li span:first-child',
+        ),
+      ].map(text),
+    ).toEqual([
+      'Seq scan of orders',
+      'Sort for the GROUP BY on orders.customer_id / 100, orders.order_id',
+      'Group aggregate into 1 group',
+    ]);
+  });
+
+  it('says how the Optimizer grouped the rows, only with a GROUP BY (ADR 0009)', () => {
+    const above = (level: Level): string[] => {
+      const why = runPlan(level, level.costs.bestPlan).querySelector('.why');
+      const parts = [...(why?.children ?? [])];
+      const explanation = parts.findIndex((part) => part.classList.contains('explanation'));
+      return parts.slice(0, explanation).map(text);
+    };
+    expect(above(readFile('tests/fixtures/group-by-level.json'))).toEqual([
+      'Why?',
+      'What the Optimizer did',
+      'It grouped the rows like this: put each row in its group’s bucket, then sort the groups (hash aggregate, then sort).',
+    ]);
+    expect(above(read('needle'))).toEqual(['Why?', 'What the Optimizer did']);
   });
 
   it('names the step that makes the rows of an EXISTS unique (ADR 0008)', () => {

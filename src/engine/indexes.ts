@@ -43,3 +43,11 @@ export function noLookUp(table: string, index: Index, joinColumns: readonly stri
     ? `is on ${table}.${index.column}, not on the join column ${join}`
     : `is on ${table}.(${indexColumns(index).join(', ')}), which cannot look up the join column ${join}`;
 }
+
+/**
+ * The two columns an index scan returns its rows in order of, the first and
+ * then the second within each value of the first (ADR 0009, rule 4); null for
+ * an index on one column. A sorted aggregate on those two keys needs no sort.
+ */
+export const pairOrder = ({ column, second }: Index): readonly [string, string] | null =>
+  second === undefined ? null : [column, second.column];

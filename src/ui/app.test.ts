@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LAUNCH_DATE } from '../daily.ts';
-import { LEVEL_IDS } from '../levels.ts';
+import { FIRST_ROUND } from '../levels.ts';
 import type { Analytics } from '../analytics.ts';
 import type { Level } from '../engine/index.ts';
 import { KEY, type Progress } from '../progress.ts';
@@ -78,20 +78,31 @@ describe('start', () => {
     expect(root.hasAttribute('aria-busy')).toBe(false);
   });
 
+  it('gives the plan builder the Optimizer’s guess of the groups (ADR 0009)', async () => {
+    const grouped = JSON.parse(readFileSync('tests/fixtures/group-by-level.json', 'utf8')) as Level;
+    await start(root, '?level=needle', {
+      storage: memoryStorage(seen),
+      loaders: new Map([['needle', () => Promise.resolve(grouped)]]),
+    });
+    chooseSeqScan(root);
+    expect(text(root.querySelector('#builder-title'))).toBe('How do you group the rows?');
+    expect(text(root.querySelector('.guess'))).toBe('The Optimizer guesses 80,000 groups');
+  });
+
   it('says when today’s puzzle is a rerun (#135)', async () => {
-    await start(root, '', { now: day(LEVEL_IDS.length), storage: memoryStorage(seen) });
-    expect(root.querySelector('h2')?.textContent).toBe('Needle');
+    await start(root, '', { now: day(FIRST_ROUND), storage: memoryStorage(seen) });
+    expect(root.querySelector('h2')?.textContent).toBe('Hash first');
     expect(text(root.querySelector('.puzzle p'))).toContain(
-      `Puzzle #${String(LEVEL_IDS.length + 1)} · `,
+      `Puzzle #${String(FIRST_ROUND + 1)} · `,
     );
-    expect(text(root.querySelector('.puzzle .rerun'))).toBe('A rerun of puzzle #1.');
+    expect(text(root.querySelector('.puzzle .rerun'))).toBe('A rerun of puzzle #36.');
   });
 
   it('has no rerun note on a new puzzle, or in practice', async () => {
-    await start(root, '', { now: day(LEVEL_IDS.length - 1), storage: memoryStorage(seen) });
+    await start(root, '', { now: day(FIRST_ROUND - 1), storage: memoryStorage(seen) });
     expect(root.querySelector('.rerun')).toBeNull();
     await start(root, '?level=needle', {
-      now: day(LEVEL_IDS.length),
+      now: day(FIRST_ROUND),
       storage: memoryStorage(seen),
     });
     expect(root.querySelector('.rerun')).toBeNull();

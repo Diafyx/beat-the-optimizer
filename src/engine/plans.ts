@@ -1,12 +1,23 @@
 /**
  * The plan space from docs/cost-model.md: every left-deep join order without
  * cross products, every access path and every join method. No plan starts from
- * the table of a NOT EXISTS (ADR 0008, rule 5). A level has at
- * most four tables, so enumerating it is cheap and the best plan is exact.
+ * the table of a NOT EXISTS (ADR 0008, rule 5). With a GROUP BY, each of these
+ * plans groups its rows with a sorted or a hash aggregate (ADR 0009, rule 2).
+ * A level has at most four tables, so enumerating it is cheap and the best plan
+ * is exact.
  */
 import { joinPredicates, planCost, type PlanCost } from './cost.ts';
 import { canLookUp } from './indexes.ts';
-import type { Level, Lock, Plan, Scan, ScoredTable, Scoring, Step } from './level.ts';
+import type {
+  AggregateMethod,
+  Level,
+  Lock,
+  Plan,
+  Scan,
+  ScoredTable,
+  Scoring,
+  Step,
+} from './level.ts';
 
 /** The table each part of a plan reads, in join order. */
 export function joinOrder(plan: Plan): string[] {
@@ -66,11 +77,18 @@ function extend(level: Scoring, plan: Plan, remaining: readonly ScoredTable[]): 
 }
 
 /**
+ * A sorted aggregate comes first: on a tie, PostgreSQL prefers it, as it can't
+ * run out of memory (`cost_agg`).
+ */
+const AGGREGATES: readonly AggregateMethod[] = ['sorted', 'hash'];
+
+/**
  * Every plan in the level's plan space, ignoring its locks, in a fixed order:
- * by first table, then access path, then each step in the order above.
+ * by first table, then access path, then each step in the order above, then
+ * with a GROUP BY a sorted and then a hash aggregate.
  */
 export function enumeratePlans(level: Scoring): Plan[] {
-  return level.tables
+  const plans = level.tables
     .filter(({ subquery }) => subquery !== 'notExists')
     .flatMap((first) =>
       scans(first).flatMap((scan) =>
@@ -81,6 +99,10 @@ export function enumeratePlans(level: Scoring): Plan[] {
         ),
       ),
     );
+  if (level.groupBy === undefined) {
+    return plans;
+  }
+  return plans.flatMap((plan) => AGGREGATES.map((aggregate) => ({ ...plan, aggregate })));
 }
 
 const sameScan = (a: Scan, b: Scan): boolean =>
@@ -106,6 +128,8 @@ function allowedBy(plan: Plan, lock: Lock): boolean {
       const scan = scanned.find(({ table }) => table === lock.scan.table);
       return scan === undefined || sameScan(scan, lock.scan);
     }
+    case 'aggregate':
+      return plan.aggregate === lock.method;
   }
 }
 

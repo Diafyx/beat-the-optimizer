@@ -72,6 +72,14 @@
         subquery: it makes those rows unique first, which costs 1 per row.
       </p>
       <p>
+        <code>GROUP BY</code> returns one row per group. A plan groups its rows after the last join,
+        in one of two ways, and each costs 1 per row: a hash aggregate puts each row in its group's
+        bucket, and a sorted aggregate counts each run of rows with the same keys. The sorted one
+        first sorts the rows, unless they already come in order of the keys from an index, a stored
+        order or a join. With <code>ORDER BY</code> on the keys, the groups of a hash aggregate are
+        sorted too.
+      </p>
+      <p>
         With <code>LIMIT</code> <var>k</var>, a plan stops once it has returned <var>k</var> rows,
         and each operator costs only the rows it touched before then. A sort, the hashed side of a
         hash join and the inner side of a nested loop still read all of their input first, so a plan
@@ -97,8 +105,10 @@
         </li>
         <li>
           It is loaded into PostgreSQL 18 and analysed, with a statistics target large enough to
-          read every row. Some levels then change data after <code>ANALYZE</code>, as happens
-          between statistics runs on a real database.
+          read every row. Some levels create extended statistics before <code>ANALYZE</code>, which
+          cover two or three columns together, and show them under the table. Some levels then
+          change data after <code>ANALYZE</code>, as happens between statistics runs on a real
+          database.
         </li>
         <li>
           Parallel workers and JIT are off, and every cost setting is PostgreSQL's default, so the

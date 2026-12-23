@@ -1,7 +1,16 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { planCost } from './cost.ts';
-import type { ColumnRef, JoinPredicate, Level, Plan, Scan, Step, Table } from './level.ts';
+import type {
+  AggregateMethod,
+  ColumnRef,
+  JoinPredicate,
+  Level,
+  Plan,
+  Scan,
+  Step,
+  Table,
+} from './level.ts';
 import { allowedByLocks, bestPlan, enumeratePlans } from './plans.ts';
 
 /** Row counts small enough that no plan's cost passes 2^53 - 1. */
@@ -280,4 +289,56 @@ describe('enumeratePlans and bestPlan properties', () => {
       }),
     );
   });
+});
+
+/**
+ * A level of levelArbitrary with a GROUP BY on one or two random keys (ADR
+ * 0009), which may divide their column, and a random count of groups.
+ */
+const groupedArbitrary: fc.Arbitrary<Level> = levelArbitrary.chain((level) => {
+  const names = level.tables.map(({ name }) => name);
+  const key = fc.record({
+    table: fc.constantFrom(...names),
+    column: fc.constantFrom(...COLUMNS),
+    divideBy: fc.option(fc.constant(10), { freq: 4 }),
+  });
+  return fc
+    .record({
+      keys: fc.array(key, { minLength: 1, maxLength: 2 }),
+      ordered: fc.boolean(),
+      groups: count,
+    })
+    .map(({ keys, ordered, groups }): Level => ({
+      ...level,
+      format: 5,
+      orderBy: null,
+      groupBy: {
+        keys: keys.map(({ divideBy, ...ref }) => (divideBy === null ? ref : { ...ref, divideBy })),
+        aggregates: [{ fn: 'count' }],
+        ordered,
+      },
+      cardinalities: { ...level.cardinalities, groups },
+    }));
+});
+
+const aggregate = fc.constantFrom<AggregateMethod>('sorted', 'hash');
+
+describe('enumeratePlans and bestPlan properties with a GROUP BY', () => {
+  it("finds a best plan at most the optimizer's cost and any enumerated plan's cost", () => {
+    fc.assert(
+      fc.property(groupedArbitrary, choices, aggregate, (generated, picks, method) => {
+        const plan = { ...planFrom(generated, picks), aggregate: method };
+        const level = { ...generated, optimizer: { ...generated.optimizer, plan } };
+        const best = bestPlan(level);
+        expect(best.cost).toEqual(planCost(level, best.plan));
+        expect(best.cost.total).toBeLessThanOrEqual(planCost(level, plan).total);
+        const plans = enumeratePlans(level);
+        expect(plans.map((one) => JSON.stringify(one))).toContain(JSON.stringify(plan));
+        for (const one of plans) {
+          expect(best.cost.total).toBeLessThanOrEqual(planCost(level, one).total);
+        }
+      }),
+      { numRuns: 50 },
+    );
+  }, 60_000);
 });

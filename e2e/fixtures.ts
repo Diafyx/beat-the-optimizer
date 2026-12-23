@@ -1,5 +1,6 @@
 import { test as base, expect, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import type { Level } from '../src/engine/index.ts';
 import { KEY } from '../src/progress.ts';
 
 /** The launch date at noon, when today's puzzle is the first level. */
@@ -127,13 +128,87 @@ export const EXISTS_LEVEL = 'authoring/fixtures/exists-level.json';
 /** The authored example with a NOT EXISTS. It is not one of the game's levels. */
 export const NOT_EXISTS_LEVEL = 'authoring/fixtures/not-exists-level.json';
 
+/** The hand-written example with extended statistics. It is not one of the game's levels. */
+export const STATISTICS_LEVEL = 'tests/fixtures/statistics-level.json';
+
+/** The hand-written example with a GROUP BY. It is not one of the game's levels. */
+export const GROUP_BY_LEVEL = 'tests/fixtures/group-by-level.json';
+
+/**
+ * GROUP_BY_LEVEL with two keys that are hard to fit on a narrow screen: long
+ * names with no space to wrap at, and one divided by a number.
+ */
+export function withLongKeys(level: Level): Level {
+  const table = 'orders_of_the_last_twelve_months';
+  const long = JSON.parse(
+    JSON.stringify(level)
+      .replaceAll('orders', table)
+      .replaceAll('customer_id', 'shipping_address_country_id'),
+  ) as Level;
+  if (long.groupBy === undefined) throw new Error('The level has no GROUP BY');
+  return {
+    ...long,
+    groupBy: {
+      ...long.groupBy,
+      keys: [...long.groupBy.keys, { table, column: 'order_id', divideBy: 100_000 }],
+    },
+  };
+}
+
+/**
+ * A second statistics object for the first table of STATISTICS_LEVEL that is
+ * hard to fit on a narrow screen: three columns, a long name, long values with
+ * no space to wrap at, NULL, and a list long enough to start closed.
+ */
+export function withLongStatistics(level: Level): Level {
+  const names = [
+    ['Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch', 'United Kingdom', 'GBP'],
+    [null, null, null],
+    ...Array.from({ length: 10 }, (_, i) => [`City ${String(i)}`, 'NO', 'NOK']),
+  ];
+  const [first, ...rest] = level.tables;
+  if (first === undefined) throw new Error('The level has no table');
+  return {
+    ...level,
+    tables: [
+      {
+        ...first,
+        statistics: [
+          ...(first.statistics ?? []),
+          {
+            name: 'orders_shipping_city_country_and_currency_statistics',
+            columns: ['city', 'country', 'currency'],
+            kinds: ['dependencies', 'mcv'],
+            target: null,
+            dependencies: [
+              { from: ['city'], to: 'country', degree: 0.8466 },
+              { from: ['city', 'currency'], to: 'country', degree: 1 },
+            ],
+            mostCommon: names.map((values) => ({
+              values,
+              frequency: 0.08,
+              baseFrequency: 0.00000123,
+            })),
+          },
+        ],
+      },
+      ...rest,
+    ],
+  };
+}
+
 /**
  * Serves the level file `file` in place of the level `id`, so a test can play
  * a level that is not in the game. The build has each level in a chunk of its
- * own, named after it (src/levels.ts).
+ * own, named after it (src/levels.ts). `change` edits the level first.
  */
-export async function serveLevel(page: Page, file: string, id = 'needle'): Promise<void> {
-  const level = readFileSync(file, 'utf8');
+export async function serveLevel(
+  page: Page,
+  file: string,
+  id = 'needle',
+  change: (level: Level) => Level = (level) => level,
+): Promise<void> {
+  const level = JSON.stringify(change(JSON.parse(readFileSync(file, 'utf8')) as Level));
   await page.route(new RegExp(`/assets/${id}-[\\w-]+\\.js$`), (route) =>
     route.fulfill({ contentType: 'text/javascript', body: `export default ${level};` }),
   );

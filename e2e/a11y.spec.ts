@@ -3,15 +3,18 @@ import { readdirSync } from 'node:fs';
 import type { Page, TestInfo } from '@playwright/test';
 import {
   EXISTS_LEVEL,
+  GROUP_BY_LEVEL,
   LAUNCH_NOON,
   LIMIT_LEVEL,
   NOT_EXISTS_LEVEL,
   STAR_LEVEL,
+  STATISTICS_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
   playToReview,
   serveLevel,
   test,
+  withLongStatistics,
 } from './fixtures.ts';
 
 // The accessibility gate: no serious or critical axe violations against
@@ -114,6 +117,31 @@ test.describe('accessibility @a11y', () => {
       });
     }
 
+    test(`a level with a GROUP BY at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await serveLevel(page, GROUP_BY_LEVEL);
+      await checkLevel(page, testInfo, 'needle', 'group-by', colorScheme);
+      // The question how to group the rows, which the review has passed.
+      await page.getByRole('button', { name: 'Change your plan' }).click();
+      await expect(page.locator('#builder-title')).toHaveText('How do you group the rows?');
+      expect(await blockingViolations(page, testInfo, `group-by-${colorScheme}-question`)).toEqual(
+        [],
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      ).toBe(false);
+    });
+
+    test(`a level with extended statistics at 320 px in the ${colorScheme} theme has no serious or critical violations`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await serveLevel(page, STATISTICS_LEVEL, 'needle', withLongStatistics);
+      await checkLevel(page, testInfo, 'needle', 'statistics', colorScheme);
+    });
+
     test(`a level with two-column indexes at phone width in the ${colorScheme} theme has no serious or critical violations`, async ({
       page,
     }, testInfo) => {
@@ -153,9 +181,10 @@ test.describe('accessibility @a11y', () => {
       page,
     }, testInfo) => {
       await page.emulateMedia({ colorScheme });
-      await page.clock.setFixedTime(new Date(LAUNCH_NOON.getTime() + levels.length * 86_400_000));
+      // Puzzle #51, the first rerun, after the 50 puzzles of the first round.
+      await page.clock.setFixedTime(new Date(LAUNCH_NOON.getTime() + 50 * 86_400_000));
       await page.goto('/');
-      await expect(page.getByText('A rerun of puzzle #1.')).toBeVisible();
+      await expect(page.getByText('A rerun of puzzle #36.')).toBeVisible();
       expect(await blockingViolations(page, testInfo, `rerun-${colorScheme}`)).toEqual([]);
     });
   }

@@ -1,15 +1,18 @@
 /**
  * The "rows touched" cost model from docs/cost-model.md, ADR 0002, for a
- * query with a LIMIT ADR 0006, for indexes on two columns ADR 0007, and for
- * EXISTS and NOT EXISTS ADR 0008.
+ * query with a LIMIT ADR 0006, for indexes on two columns ADR 0007, for
+ * EXISTS and NOT EXISTS ADR 0008, and for GROUP BY ADR 0009.
  *
  * planCost scores one plan from the level's true cardinalities and returns the
  * cost of every operator, so the game can show the breakdown. It checks only
  * what it needs to compute the cost; full plan validation is separate.
  */
-import { canLookUp, isSkipScan, noLookUp, scanOrder } from './indexes.ts';
+import { canLookUp, isSkipScan, noLookUp, pairOrder, scanOrder } from './indexes.ts';
 import type {
+  AggregateMethod,
   ColumnRef,
+  GroupBy,
+  GroupKey,
   Index,
   IndexCardinality,
   JoinMethod,
@@ -87,6 +90,24 @@ export type Operator = (
       readonly cost: number;
       /** A sort under the LIMIT keeps only this many rows (ADR 0006, rule 6). */
       readonly keep?: number;
+    }
+  | {
+      /**
+       * A sort by the keys of the GROUP BY, in their order (ADR 0009, rule 3):
+       * of the rows under a sorted aggregate, or of the groups for ORDER BY.
+       */
+      readonly kind: 'groupSort';
+      readonly reason: 'groupBy' | 'orderBy';
+      readonly keys: readonly GroupKey[];
+      readonly rows: number;
+      readonly cost: number;
+    }
+  | {
+      /** Groups the rows: `rows` is the number of groups (ADR 0009, rule 3). */
+      readonly kind: 'aggregate';
+      readonly method: AggregateMethod;
+      readonly rows: number;
+      readonly cost: number;
     }
 ) & { readonly stopped?: true };
 
@@ -170,6 +191,8 @@ interface ScanShape {
   readonly order: readonly string[];
   /** An index scan's first column; null for a seq scan. */
   readonly indexColumn: ColumnRef | null;
+  /** The two columns of an index scan on two, whose order the output has; else null. */
+  readonly pair: readonly [string, string] | null;
 }
 
 /** A scan with its counts: the operator, and the rows it returns. */
@@ -203,11 +226,28 @@ type StepShape = {
     }
 );
 
+/**
+ * The sorts around a plan's aggregate (ADR 0009, rule 3): of the rows under a
+ * sorted aggregate, and of the groups for ORDER BY.
+ */
+export interface GroupSorts {
+  readonly rows: boolean;
+  readonly groups: boolean;
+}
+
+/** A plan's aggregate, with its sorts. */
+interface Grouping extends GroupSorts {
+  readonly method: AggregateMethod;
+  readonly groupBy: GroupBy;
+}
+
 interface Shape {
   readonly first: ScanShape;
   readonly steps: readonly StepShape[];
   /** The ORDER BY column, if the result needs a sort for it; else null. */
   readonly sortFor: ColumnRef | null;
+  /** The aggregate of a level with a GROUP BY; else null. */
+  readonly grouping: Grouping | null;
 }
 
 /** Where a stream starts: a stop's start without its count. */
@@ -307,6 +347,7 @@ class PlanCoster {
     }
     // Making the rows of an EXISTS unique leaves them in no order.
     let order = first.table.subquery === undefined ? first.order : [];
+    let pair = first.table.subquery === undefined ? first.pair : null;
     const steps: StepShape[] = [];
 
     for (const step of plan.steps) {
@@ -344,8 +385,12 @@ class PlanCoster {
         const sortRight = merge && !this.inOrder(scan.order, right);
         if (step.join === 'hash') {
           order = [];
+          pair = null;
         } else if (merge) {
           order = [key(left)];
+          // A merge join returns its rows in the order of its outer input, so
+          // it keeps the order of two columns unless it sorts that input.
+          pair = sortLeft ? null : pair;
         }
         steps.push({ ...common, lookup: false, step, scan, sortLeft, sortRight });
       }
@@ -362,7 +407,47 @@ class PlanCoster {
       first,
       steps,
       sortFor: orderBy !== null && !this.inOrder(order, orderBy) ? orderBy : null,
+      grouping: this.grouping(plan, order, pair),
     };
+  }
+
+  /**
+   * The plan's aggregate and the sorts it needs (ADR 0009, rules 3 to 5),
+   * from the order of the rows that reach it: `order`, the columns they are in
+   * order of each on its own, and `pair`, two columns they are in order of
+   * together.
+   */
+  private grouping(
+    plan: Plan,
+    order: readonly string[],
+    pair: readonly [string, string] | null,
+  ): Grouping | null {
+    const { groupBy } = this.level;
+    const method = plan.aggregate;
+    if (groupBy === undefined) {
+      if (method !== undefined) {
+        throw new Error('The plan groups its rows, but the level has no GROUP BY');
+      }
+      return null;
+    }
+    if (method === undefined) {
+      throw new Error('The plan does not say how it groups its rows');
+    }
+    const { keys, ordered } = groupBy;
+    // Rows are never in order of a key that divides a column (rule 5).
+    const columns = keys.every(({ divideBy }) => divideBy === undefined) ? keys : [];
+    const each = columns.every((column) => this.inOrder(order, column));
+    const inPair = (a: ColumnRef, b: ColumnRef): boolean =>
+      pair !== null && this.equal.of(pair[0]).has(key(a)) && this.equal.of(pair[1]).has(key(b));
+    const [one, two] = columns;
+    // In order of the keys as the GROUP BY lists them, or in the other order.
+    const forward = one !== undefined && (each || (two !== undefined && inPair(one, two)));
+    const backward = two !== undefined && one !== undefined && inPair(two, one);
+    // A sorted aggregate sorts by the keys in their order, and returns its
+    // groups in the order of its input; a hash aggregate returns no order.
+    const rows = method === 'sorted' && !forward && !backward;
+    const groups = ordered && (method === 'hash' || (!forward && !rows));
+    return { method, groupBy, rows, groups };
   }
 
   stream(plan: Plan): Stream | null {
@@ -457,7 +542,33 @@ class PlanCoster {
     if (shape.sortFor !== null) {
       this.sort('orderBy', shape.sortFor, rows, stops ? limit : undefined);
     }
+    if (shape.grouping !== null) {
+      this.aggregate(shape.grouping, rows);
+    }
     return { operators: this.operators, total: this.total };
+  }
+
+  /**
+   * The aggregate over the `rows` of the last join, or of the only scan, with
+   * its sorts (ADR 0009, rule 3). Each row costs 1 to group, by either method.
+   */
+  private aggregate(
+    { method, groupBy, rows: sortRows, groups: sortGroups }: Grouping,
+    rows: number,
+  ) {
+    const groups = this.level.cardinalities.groups;
+    if (groups === undefined) {
+      throw new Error('The level has no count of its groups');
+    }
+    const { keys } = groupBy;
+    if (sortRows) {
+      this.push({ kind: 'groupSort', reason: 'groupBy', keys, rows, cost: rows * ceilLog2(rows) });
+    }
+    this.push({ kind: 'aggregate', method, rows: groups, cost: rows });
+    if (sortGroups) {
+      const cost = groups * ceilLog2(groups);
+      this.push({ kind: 'groupSort', reason: 'orderBy', keys, rows: groups, cost });
+    }
   }
 
   /**
@@ -593,14 +704,16 @@ class PlanCoster {
     const table = this.table(scan.table);
     if (scan.access === 'seq') {
       const order = table.storedOrder === null ? [] : [`${table.name}.${table.storedOrder}`];
-      return { table, index: null, order, indexColumn: null };
+      return { table, index: null, order, indexColumn: null, pair: null };
     }
     const index = this.index(table, scan.index);
+    const pair = pairOrder(index);
     return {
       table,
       index,
       order: scanOrder(index).map((column) => `${table.name}.${column}`),
       indexColumn: { table: table.name, column: index.column },
+      pair: pair === null ? null : [`${table.name}.${pair[0]}`, `${table.name}.${pair[1]}`],
     };
   }
 
@@ -693,4 +806,14 @@ export function planCost(level: Scoring, plan: Plan): PlanCost {
  */
 export function planStream(level: Scoring, plan: Plan): Stream | null {
   return new PlanCoster(level).stream(plan);
+}
+
+/**
+ * The sorts that `plan`'s aggregate needs (ADR 0009, rule 3), or null if the
+ * level has no GROUP BY. Like planStream, it reads no counts, so the game can
+ * say before a run whether a sorted aggregate has to sort its rows.
+ */
+export function groupSorts(level: Scoring, plan: Plan): GroupSorts | null {
+  const grouping = new PlanCoster(level).shape(plan).grouping;
+  return grouping === null ? null : { rows: grouping.rows, groups: grouping.groups };
 }

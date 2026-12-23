@@ -2,8 +2,8 @@
  * Tiny in-memory datasets for testing the cost model against real rows.
  *
  * levelFrom measures a dataset the way the authoring pipeline does, from the
- * definitions in docs/level-format.md, ADR 0006 (rule 8), ADR 0007 (rule 9)
- * and ADR 0008 (rule 8). simulate runs a plan over the rows, pulling one row
+ * definitions in docs/level-format.md, ADR 0006 (rule 8), ADR 0007 (rule 9),
+ * ADR 0008 (rule 8) and ADR 0009 (rule 9). simulate runs a plan over the rows, pulling one row
  * at a time like PostgreSQL's executor, and counts what each operator touches
  * under the cost model's rules. The engine's costs, from the counts alone, must
  * match the simulation.
@@ -12,6 +12,8 @@ import type {
   ColumnRef,
   ExplainNode,
   FilterKind,
+  GroupBy,
+  GroupKey,
   Index,
   IndexCardinality,
   JoinPredicate,
@@ -66,6 +68,8 @@ export interface Dataset {
   readonly limit?: number;
   /** The columns the query returns, which decide what an index covers. */
   readonly select?: readonly ColumnRef[];
+  /** The query's GROUP BY, which has no subquery, LIMIT or ORDER BY column. */
+  readonly groupBy?: GroupBy;
 }
 
 /** One row of a join: each table's row number. */
@@ -213,8 +217,19 @@ const hasTwoColumns = (data: Dataset): boolean =>
 const hasSubquery = (data: Dataset): boolean =>
   data.tables.some(({ subquery }) => subquery !== undefined);
 
-/** Whether the level's indexes say if they cover the query: in formats 3 and 4. */
-const saysCovers = (data: Dataset): boolean => hasTwoColumns(data) || hasSubquery(data);
+/** Whether the level's indexes say if they cover the query: in formats 3 to 5. */
+const saysCovers = (data: Dataset): boolean =>
+  hasTwoColumns(data) || hasSubquery(data) || data.groupBy !== undefined;
+
+/** The columns a GROUP BY uses: its keys and what its aggregates read. */
+const groupColumns = (groupBy: GroupBy | undefined): ColumnRef[] => [
+  ...(groupBy?.keys ?? []),
+  ...(groupBy?.aggregates ?? []).flatMap(({ column }) => (column === undefined ? [] : [column])),
+];
+
+/** The value of a GROUP BY key in a row of a join, rounded down when it divides its column. */
+const keyValue = (data: Dataset, tuple: Tuple, ref: GroupKey): number =>
+  Math.floor(valueAt(data, tuple, ref) / (ref.divideBy ?? 1));
 
 const columnsOf = ({ column, second }: DataIndex): string[] =>
   second === undefined ? [column] : [column, second];
@@ -231,6 +246,7 @@ function covers(data: Dataset, t: DataTable, index: DataIndex): boolean {
     ...(data.select ?? []),
     ...data.joins.flatMap(({ left, right }) => [left, right]),
     ...(data.orderBy === null ? [] : [data.orderBy]),
+    ...groupColumns(data.groupBy),
     ...t.filters.map(({ column }) => ({ table: t.name, column })),
   ];
   return used.every((ref) => ref.table !== t.name || columnsOf(index).includes(ref.column));
@@ -484,13 +500,32 @@ function measureStop(data: Dataset, level: Level, need: NeededStop, limit: numbe
   };
 }
 
+/** The different values of the GROUP BY keys in the rows of the join of every table. */
+function groupsOf(data: Dataset, groupBy: GroupBy): number {
+  const rows = joinRows(
+    data,
+    data.tables.map(({ name }) => name),
+  );
+  return new Set(rows.map((tuple) => groupBy.keys.map((ref) => keyValue(data, tuple, ref)).join()))
+    .size;
+}
+
 /** The level file the authoring pipeline would write for `data`. */
 export function levelFrom(data: Dataset): Level {
   const tables = levelTables(data);
   const sets = connectedSets({ tables, joins: data.joins });
   const placeholder: Plan = { first: { table: tables[0]?.name ?? '', access: 'seq' }, steps: [] };
   const base: Level = {
-    format: hasSubquery(data) ? 4 : hasTwoColumns(data) ? 3 : data.limit === undefined ? 1 : 2,
+    format:
+      data.groupBy !== undefined
+        ? 5
+        : hasSubquery(data)
+          ? 4
+          : hasTwoColumns(data)
+            ? 3
+            : data.limit === undefined
+              ? 1
+              : 2,
     id: 'dataset',
     title: 'Dataset',
     story: ['Generated.'],
@@ -499,6 +534,7 @@ export function levelFrom(data: Dataset): Level {
     joins: data.joins,
     orderBy: data.orderBy,
     ...(data.limit === undefined ? {} : { limit: data.limit }),
+    ...(data.groupBy === undefined ? {} : { groupBy: data.groupBy }),
     locks: [],
     cardinalities: {
       scans: data.tables.map((t) => ({
@@ -554,6 +590,7 @@ export function levelFrom(data: Dataset): Level {
           }
         : {}),
       ...(data.limit === undefined ? {} : { stops: [] }),
+      ...(data.groupBy === undefined ? {} : { groups: groupsOf(data, data.groupBy) }),
     },
     optimizer: {
       postgres: '18.1',
@@ -650,6 +687,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
         entries,
         charge,
         order: t.storedOrder === null ? [] : [`${t.name}.${t.storedOrder}`],
+        pair: null,
       };
     }
     const index = dataIndex(data, s);
@@ -688,6 +726,8 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
       entries: matches.map((row) => ({ row, unit: matchCost(t, index, row, visit) })),
       charge,
       order: ordered.map((column) => `${t.name}.${column}`),
+      // An index on two columns returns its rows in order of both.
+      pair: index.second === undefined ? null : columns.map((column) => `${t.name}.${column}`),
     };
   }
 
@@ -715,6 +755,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
   const first = scanOf(plan.first);
   let top: Iterable<Tuple> = stream(first);
   let order = first.order;
+  let pair = first.pair;
   const tables = [plan.first.table];
   if (table(data, first.name).subquery !== undefined) {
     // The plan starts from a subquery: each new set of join values passes once.
@@ -730,6 +771,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
       for (const row of uniqueRows(data, first.name, rows, columns)) yield { [first.name]: row };
     })();
     order = [];
+    pair = null;
   }
 
   for (const step of plan.steps) {
@@ -849,6 +891,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
           readTo(Infinity);
         })();
         order = [`${left.table}.${left.column}`];
+        if (sortLeft !== null) pair = null;
       } else {
         const charge = slots.add();
         const isHash = step.join === 'hash';
@@ -872,6 +915,7 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
         })();
         if (isHash) {
           order = [];
+          pair = null;
         }
       }
     }
@@ -889,6 +933,24 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
     })();
   }
 
+  if (data.groupBy !== undefined) {
+    const both = pair ?? [];
+    group(
+      data,
+      data.groupBy,
+      plan,
+      top,
+      slots,
+      (keys) =>
+        // In order of the keys, each on its own, or of both from an index on two.
+        keys.length > 0 &&
+        (keys.every((key) => orders.has(order, key)) ||
+          (keys.length === 2 && keys.every((key, i) => orders.has([both[i] ?? ''], key)))),
+    );
+    const costs = slots.costs;
+    return { costs, total: costs.reduce((sum, cost) => sum + cost, 0) };
+  }
+
   const limit = data.limit ?? Infinity;
   let output: Iterable<Tuple> = top;
   if (data.orderBy !== null && !orders.has(order, data.orderBy)) {
@@ -903,6 +965,60 @@ export function simulate(data: Dataset, plan: Plan): { costs: number[]; total: n
   for (let taken = 0; taken < limit && rows.next().done !== true; taken += 1);
   const costs = slots.costs;
   return { costs, total: costs.reduce((sum, cost) => sum + cost, 0) };
+}
+
+/**
+ * Groups the rows of `input` as `plan` says, charging each operator, and
+ * checks that the rows really are in the order that `inOrder` says they are.
+ */
+function group(
+  data: Dataset,
+  groupBy: GroupBy,
+  plan: Plan,
+  input: Iterable<Tuple>,
+  slots: Slots,
+  inOrder: (keys: readonly GroupKey[]) => boolean,
+): void {
+  const { keys, ordered } = groupBy;
+  const columns = keys.some(({ divideBy }) => divideBy !== undefined) ? [] : keys;
+  const reversed = [...columns].reverse();
+  const forward = inOrder(columns);
+  const backward = columns.length === 2 && inOrder(reversed);
+  const keyOf = (refs: readonly GroupKey[]) => (tuple: Tuple) =>
+    refs.map((ref) => keyValue(data, tuple, ref));
+  const sortedBy = (refs: readonly GroupKey[], tuples: readonly Tuple[]): boolean =>
+    tuples.every((tuple, i) => {
+      const previous = tuples[i - 1];
+      return previous === undefined || atMost(keyOf(refs)(previous), keyOf(refs)(tuple));
+    });
+  const sortRows = plan.aggregate === 'sorted' && !forward && !backward ? slots.add() : null;
+  const charge = slots.add();
+  let rows = [...input];
+  const groups = new Set(rows.map((tuple) => keyOf(keys)(tuple).join())).size;
+  if (sortRows !== null) {
+    sortRows(rows.length * ceilLog2(rows.length));
+    rows = [...rows].sort((a, b) => compare(keyOf(keys)(a), keyOf(keys)(b)));
+  } else if (plan.aggregate === 'sorted' && !sortedBy(forward ? columns : reversed, rows)) {
+    throw new Error('The rows are not in the order the cost model says they are');
+  }
+  if (plan.aggregate === 'sorted') {
+    // A sorted aggregate finishes a group each time a key changes.
+    const runs = rows.filter((tuple, i) => {
+      const previous = rows[i - 1];
+      return previous === undefined || keyOf(keys)(previous).join() !== keyOf(keys)(tuple).join();
+    }).length;
+    if (runs !== groups) {
+      throw new Error(
+        `The sorted aggregate found ${String(runs)} runs for ${String(groups)} groups`,
+      );
+    }
+  }
+  charge(rows.length);
+  // The groups of a hash aggregate come in no order, and those of a sorted one
+  // in the order of their input.
+  if (ordered && (plan.aggregate === 'hash' || (sortRows === null && !forward))) {
+    slots.add()(groups * ceilLog2(groups));
+  }
 }
 
 /**

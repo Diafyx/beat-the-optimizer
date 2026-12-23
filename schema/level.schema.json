@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Diafyx/beat-the-optimizer/blob/main/schema/level.schema.json",
   "title": "Beat the Optimizer level",
-  "description": "One level file: format 1, format 2 for a query with a LIMIT, format 3 for indexes on two columns, format 4 for an EXISTS or a NOT EXISTS, or format 6 for extended statistics. The rules the schema cannot express are in docs/level-format.md.",
+  "description": "One level file: format 1, format 2 for a query with a LIMIT, format 3 for indexes on two columns, format 4 for an EXISTS or a NOT EXISTS, format 5 for a GROUP BY, or format 6 for extended statistics. The rules the schema cannot express are in docs/level-format.md.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,8 +22,8 @@
   ],
   "properties": {
     "format": {
-      "description": "6 when a table has a statistics object, else 4 when the query has an EXISTS or a NOT EXISTS, 3 when an index has two columns, 2 when the query has a LIMIT, else 1.",
-      "enum": [1, 2, 3, 4, 6]
+      "description": "6 when a table has a statistics object, else 5 when the query has a GROUP BY, 4 when it has an EXISTS or a NOT EXISTS, 3 when an index has two columns, 2 when the query has a LIMIT, else 1.",
+      "enum": [1, 2, 3, 4, 5, 6]
     },
     "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "title": { "$ref": "#/$defs/text" },
@@ -48,6 +48,7 @@
       "description": "Format 2 only: the query's LIMIT.",
       "allOf": [{ "$ref": "#/$defs/count" }, { "type": "integer", "minimum": 1 }]
     },
+    "groupBy": { "$ref": "#/$defs/groupBy" },
     "locks": { "type": "array", "items": { "$ref": "#/$defs/lock" } },
     "cardinalities": { "$ref": "#/$defs/cardinalities" },
     "optimizer": { "$ref": "#/$defs/optimizer" },
@@ -104,6 +105,62 @@
             "items": { "type": "object", "properties": { "subquery": false } }
           },
           "cardinalities": { "type": "object", "properties": { "searches": false } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "format": { "const": 5 } } },
+      "then": {
+        "required": ["groupBy"],
+        "properties": {
+          "groupBy": true,
+          "orderBy": { "type": "null" },
+          "cardinalities": {
+            "type": "object",
+            "required": ["groups"],
+            "properties": { "groups": true }
+          },
+          "optimizer": {
+            "type": "object",
+            "properties": {
+              "plan": {
+                "type": "object",
+                "required": ["aggregate"],
+                "properties": { "aggregate": true }
+              }
+            }
+          },
+          "costs": {
+            "type": "object",
+            "properties": {
+              "bestPlan": {
+                "type": "object",
+                "required": ["aggregate"],
+                "properties": { "aggregate": true }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "groupBy": false,
+          "cardinalities": { "type": "object", "properties": { "groups": false } },
+          "locks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "kind": { "not": { "const": "aggregate" } } }
+            }
+          },
+          "optimizer": {
+            "type": "object",
+            "properties": { "plan": { "type": "object", "properties": { "aggregate": false } } }
+          },
+          "costs": {
+            "type": "object",
+            "properties": { "bestPlan": { "type": "object", "properties": { "aggregate": false } } }
+          }
         }
       }
     },
@@ -317,7 +374,7 @@
       }
     },
     "index": {
-      "description": "An ascending B-tree index on one column, or in formats 3, 4 and 6 on one or two.",
+      "description": "An ascending B-tree index on one column, or in formats 3 to 6 on one or two.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "column"],
@@ -325,7 +382,7 @@
         "name": { "$ref": "#/$defs/name" },
         "column": { "$ref": "#/$defs/name" },
         "second": {
-          "description": "Formats 3, 4 and 6 only: the second column, and the query's filters on the first and the second.",
+          "description": "Formats 3 to 6 only: the second column, and the query's filters on the first and the second.",
           "type": "object",
           "additionalProperties": false,
           "required": ["column", "filters"],
@@ -340,7 +397,7 @@
           }
         },
         "covers": {
-          "description": "Formats 3, 4 and 6 only: whether the index has every column of its table that the query uses.",
+          "description": "Formats 3 to 6 only: whether the index has every column of its table that the query uses.",
           "type": "boolean"
         }
       }
@@ -394,7 +451,7 @@
       }
     },
     "coveringIndexes": {
-      "description": "The tables of formats 3, 4 and 6: every index says whether it covers the query.",
+      "description": "The tables of formats 3 to 6: every index says whether it covers the query.",
       "type": "array",
       "items": {
         "type": "object",
@@ -474,8 +531,62 @@
       "required": ["first", "steps"],
       "properties": {
         "first": { "$ref": "#/$defs/scan" },
-        "steps": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/step" } }
+        "steps": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/step" } },
+        "aggregate": {
+          "description": "Format 5 only: how the plan groups the rows of its last join, with a sorted or a hash aggregate.",
+          "$ref": "#/$defs/aggregateMethod"
+        }
       }
+    },
+    "aggregateMethod": { "enum": ["sorted", "hash"] },
+    "groupBy": {
+      "description": "Format 5 only: the query's GROUP BY (ADR 0009).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keys", "aggregates", "ordered"],
+      "properties": {
+        "keys": {
+          "description": "One or two keys, in the order of the GROUP BY.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/groupKey" }
+        },
+        "aggregates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/aggregate" }
+        },
+        "ordered": {
+          "description": "Whether the query has ORDER BY on the keys, in the same order.",
+          "type": "boolean"
+        }
+      }
+    },
+    "groupKey": {
+      "description": "A column, or an integer column divided by a whole number, such as amount_cents / 10000.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "column"],
+      "properties": {
+        "table": { "$ref": "#/$defs/name" },
+        "column": { "$ref": "#/$defs/name" },
+        "divideBy": {
+          "allOf": [{ "$ref": "#/$defs/count" }, { "type": "integer", "minimum": 2 }]
+        }
+      }
+    },
+    "aggregate": {
+      "description": "An aggregate the query returns: count(*) without a column, or count, sum, min, max or avg of one column.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fn"],
+      "properties": {
+        "fn": { "enum": ["count", "sum", "min", "max", "avg"] },
+        "column": { "$ref": "#/$defs/columnRef" }
+      },
+      "if": { "properties": { "fn": { "not": { "const": "count" } } } },
+      "then": { "required": ["column"], "properties": { "column": true } }
     },
     "lock": {
       "oneOf": [
@@ -504,6 +615,16 @@
           "properties": {
             "kind": { "const": "access" },
             "scan": { "$ref": "#/$defs/scan" }
+          }
+        },
+        {
+          "description": "Format 5 only: every plan groups its rows this way.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "method"],
+          "properties": {
+            "kind": { "const": "aggregate" },
+            "method": { "$ref": "#/$defs/aggregateMethod" }
           }
         }
       ]
@@ -606,6 +727,10 @@
           "description": "Format 2 only: the counts of each stream a plan can stop in, up to its stop (ADR 0006).",
           "type": "array",
           "items": { "$ref": "#/$defs/stop" }
+        },
+        "groups": {
+          "description": "Format 5 only: the groups of the GROUP BY, the rows the query returns (ADR 0009).",
+          "$ref": "#/$defs/count"
         }
       }
     },

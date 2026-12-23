@@ -9,6 +9,8 @@ import {
   indexColumns,
   isSkipScan,
   planStream,
+  type AggregateMethod,
+  type GroupBy,
   type Index,
   type Level,
   type Plan,
@@ -18,6 +20,7 @@ import {
 } from '../engine/index.ts';
 import { el, type Child } from './dom.ts';
 import { formatCount } from './format.ts';
+import { groupCount, groupWords, keyNames } from './group-words.ts';
 import { columnsInOrder, findIndex, scanName } from './index-words.ts';
 import { candidates, choices, type Question } from './plan-choices.ts';
 import { KEYWORDS, joinName, subqueryOf } from './subquery-words.ts';
@@ -58,6 +61,8 @@ function title(level: Level, { kind, table, step }: Question): Child[] {
       return subqueryOf(level, table) === undefined
         ? ['How do you join ', code(table), '?']
         : ['How do you look for a match in ', code(table), '?'];
+    case 'aggregate':
+      return ['How do you group the rows?'];
   }
 }
 
@@ -125,12 +130,29 @@ function tableSize(level: Level, name: string): string {
   return subquery === undefined ? size : `${size}, in the ${KEYWORDS[subquery]}`;
 }
 
+/** How a plan groups its rows, as a line. The review begins it with a `lead`. */
+const grouping = (level: Level, plan: Plan, lead: readonly Child[] = []): Child[] =>
+  groupWords(level, plan).flatMap(({ what, term }) =>
+    line(lead.length === 0 ? [what] : [...lead, what.toLowerCase()], [term]),
+  );
+
+/** Over the ways to group the rows: what a group is, and the Optimizer's guess of how many. */
+const groupIntro = ({ keys }: GroupBy, guess: number | null): HTMLElement[] => [
+  el('p', {}, 'One group for each ', ...keyNames(keys, ' and '), '.'),
+  ...(guess === null
+    ? []
+    : [el('p', { class: 'guess' }, `The Optimizer guesses ${groupCount(guess)}`)]),
+];
+
 function answer(
   level: Level,
   guesses: ReadonlyMap<string, number>,
-  { kind, table }: Question,
+  { kind, table, soFar }: Question,
   value: string,
 ): Child[] {
+  if (kind === 'aggregate') {
+    return grouping(level, { ...soFar, aggregate: value as AggregateMethod });
+  }
   if (kind === 'start' || kind === 'next') {
     const guess = guesses.get(value);
     return [
@@ -265,13 +287,16 @@ function stopping(level: Level, plan: Plan, limit: number): HTMLElement {
 /**
  * The builder for `level`. `onChange` gets the plan when the review screen
  * shows it, and null when the player leaves it. `guesses` are the
- * Optimizer's row estimates, by table.
+ * Optimizer's row estimates, by table, and `groupGuess` is its estimate of the
+ * groups of a GROUP BY.
  */
 export function renderPlanBuilder(
   level: Level,
   onChange: (plan: Plan | null) => void = () => undefined,
   guesses: ReadonlyMap<string, number> = new Map(),
+  groupGuess: number | null = null,
 ): HTMLElement {
+  const { groupBy } = level;
   const all = candidates(level);
   const chosen = new Map<string, string>();
   // Which asked question is on the screen; past the last one, the review.
@@ -293,6 +318,9 @@ export function renderPlanBuilder(
       step.textContent = `Question ${String(position + 1)}`;
       heading.replaceChildren(...title(level, question));
       body.replaceChildren(
+        ...(question.kind === 'aggregate' && groupBy !== undefined
+          ? groupIntro(groupBy, groupGuess)
+          : []),
         el(
           'div',
           { class: 'answers', role: 'group', 'aria-labelledby': 'builder-title' },
@@ -337,6 +365,19 @@ export function renderPlanBuilder(
           el('li', {}, ...reading(level, plan.first)),
           ...unique(level, plan.first.table),
           ...plan.steps.flatMap((s) => joining(level, s)),
+          ...(groupBy === undefined
+            ? []
+            : [
+                el(
+                  'li',
+                  {},
+                  ...grouping(level, plan, [
+                    'Group the rows by ',
+                    ...keyNames(groupBy.keys, ' and '),
+                    ': ',
+                  ]),
+                ),
+              ]),
         ),
         ...(level.limit === undefined ? [] : [stopping(level, plan, level.limit)]),
         change,

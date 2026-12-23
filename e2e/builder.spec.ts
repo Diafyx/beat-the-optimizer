@@ -1,14 +1,18 @@
 import { readdirSync } from 'node:fs';
 import {
   EXISTS_LEVEL,
+  GROUP_BY_LEVEL,
   LIMIT_LEVEL,
   NOT_EXISTS_LEVEL,
   STAR_LEVEL,
+  STATISTICS_LEVEL,
   TWO_COLUMN_INDEX_LEVEL,
   expect,
   playToReview,
   serveLevel,
   test,
+  withLongKeys,
+  withLongStatistics,
 } from './fixtures.ts';
 
 const levels = readdirSync('levels')
@@ -224,6 +228,114 @@ test.describe('plan builder', () => {
       'Index nested loop anti-join with orders, index-only',
     );
     expect(await wide()).toBe(false);
+  });
+
+  test('shows extended statistics and plays the level, 320 px wide', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, STATISTICS_LEVEL, 'needle', withLongStatistics);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Oslo, Sweden');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('heading', { name: 'The tables' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Statistics on city and country together' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('When city is known, country follows in 100% of rows.'),
+    ).toBeVisible();
+    const lists = page.getByRole('table', { name: /^Most common combinations/ });
+    await expect(lists).toHaveCount(1);
+    await expect(lists.getByRole('row').nth(1)).toHaveText("'Stockholm', 'SE'25%8.75%");
+    expect(await wide()).toBe(false);
+    // A list of more than ten starts closed.
+    await page.getByText('The 12 most common combinations, which cover 96% of the rows').click();
+    await expect(lists).toHaveCount(2);
+    await expect(lists.last().getByRole('row').nth(2)).toHaveText('NULL, NULL, NULL8%0.000123%');
+    expect(await wide()).toBe(false);
+    // Nothing is cut off inside a card either.
+    expect(
+      await page
+        .locator('.table, .stats, .stats table')
+        .evaluateAll((all) => all.filter((box) => box.scrollWidth > box.clientWidth).length),
+    ).toBe(0);
+    await playToReview(page);
+    expect(await wide()).toBe(false);
+  });
+
+  test('plays a level with a GROUP BY to the review and races it, 320 px wide', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, GROUP_BY_LEVEL);
+    await page.goto('/?level=needle');
+    await expect(page.getByRole('heading', { level: 2 })).toHaveText('Orders per customer');
+    const wide = (): Promise<boolean> =>
+      page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(title(page)).toHaveText('How do you group the rows?');
+    await expect(page.getByText('One group for each orders.customer_id.')).toBeVisible();
+    await expect(page.getByText('The Optimizer guesses 80,000 groups')).toBeVisible();
+    await expect(page.locator('.answer')).toHaveText([
+      'Sort the rows, then count each run Sort, then group aggregate',
+      'Put each row in its group’s bucket, then sort the groups Hash aggregate, then sort',
+    ]);
+    expect(await wide()).toBe(false);
+    await page.getByRole('button', { name: /^Sort the rows, then count each run/ }).click();
+    await expect(title(page)).toHaveText('Your plan');
+    expect(await wide()).toBe(false);
+
+    // Another way to read the table: its rows come in order, so the same answer needs no sort.
+    await page.getByRole('button', { name: 'Change your plan' }).click();
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await page.getByRole('button', { name: /^Stay in the index: jump by customer_id/ }).click();
+    const inOrder = page.getByRole('button', { name: /^Count each run/ });
+    await expect(inOrder).toHaveText(
+      'Count each run, the rows already come in order Group aggregate',
+    );
+    await expect(inOrder).toHaveAttribute('aria-pressed', 'true');
+    await inOrder.click();
+    await expect(summary(page)).toHaveText([
+      'Stay in the index of orders: jump by customer_id Index-only scan on orders_customer_id_idx',
+      'Group the rows by orders.customer_id: count each run, the rows already come in order Group aggregate',
+    ]);
+    expect(await wide()).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await expect(page.locator('.verdict')).toHaveText(
+      'You beat the Optimizer by 1.68×! Yours is the perfect plan.',
+    );
+    await page.getByText('Why?').click();
+    await expect(page.getByText('It grouped the rows like this:')).toBeVisible();
+    await expect(page.locator('.operators li span:first-child')).toHaveText([
+      'Index-only scan of orders through orders_customer_id_idx',
+      'Group aggregate into 80,000 groups',
+    ]);
+    expect(await wide()).toBe(false);
+  });
+
+  test('fits two long GROUP BY keys on a 320 px screen', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await serveLevel(page, GROUP_BY_LEVEL, 'needle', withLongKeys);
+    await page.goto('/?level=needle');
+    // Nothing is wider than the screen, or cut off inside a tile or the review.
+    const cut = (): Promise<number> =>
+      page
+        .locator('html, .builder, .answer, .summary, .summary li, .operators li')
+        .evaluateAll((all) => all.filter((box) => box.scrollWidth > box.clientWidth).length);
+    await page.getByRole('button', { name: /^Read every row/ }).click();
+    await expect(page.getByText(/^One group for each/)).toHaveText(
+      'One group for each orders_of_the_last_twelve_months.shipping_address_country_id and orders_of_the_last_twelve_months.order_id / 100000.',
+    );
+    expect(await cut()).toBe(0);
+    await page.getByRole('button', { name: /^Sort the rows, then count each run/ }).click();
+    await expect(title(page)).toHaveText('Your plan');
+    expect(await cut()).toBe(0);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: /^Race/ }).click();
+    await page.getByText('Why?').click();
+    await expect(page.locator('.operators')).toContainText('Sort for the GROUP BY on');
+    expect(await cut()).toBe(0);
   });
 
   for (const id of levels) {

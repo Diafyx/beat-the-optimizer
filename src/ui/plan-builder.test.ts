@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import type { Level, Plan } from '../engine/index.ts';
+import type { GroupKey, Level, Plan } from '../engine/index.ts';
 import { renderPlanBuilder } from './plan-builder.ts';
 
 const example = JSON.parse(readFileSync('tests/fixtures/example-level.json', 'utf8')) as Level;
@@ -439,5 +439,167 @@ describe('renderPlanBuilder with a subquery (ADR 0008)', () => {
     const builder = play(twoColumns, 'orders', 'Read every row', 'Match them in one pass');
     tap(builder, 'Read every row');
     expect(summary(builder)[1]).toBe('Keep one row of orders for each customer_id and day Unique');
+  });
+});
+
+describe('renderPlanBuilder with a GROUP BY (ADR 0009)', () => {
+  const grouped = JSON.parse(readFileSync('tests/fixtures/group-by-level.json', 'utf8')) as Level;
+  // authors is stored in order of author_id, the join column.
+  const joined = (keys: readonly GroupKey[], change: Partial<Level> = {}): Level => ({
+    ...example,
+    orderBy: null,
+    groupBy: { keys, aggregates: [{ fn: 'count' }], ordered: true },
+    ...change,
+  });
+  const authorId: GroupKey = { table: 'authors', column: 'author_id' };
+  const HASH = 'Put each row in its group’s bucket, then sort the groups';
+  const SORT = 'Sort the rows, then count each run';
+  const IN_ORDER = 'Count each run, the rows already come in order';
+  const answers = (builder: HTMLElement): string[] => screen(builder).slice(2);
+  const play = (level: Level, ...what: string[]): HTMLElement => {
+    const builder = renderPlanBuilder(level);
+    for (const answer of what) tap(builder, answer);
+    return builder;
+  };
+
+  it('asks how to group the rows, with the group, the Optimizer’s guess and both ways', () => {
+    const onChange = vi.fn<(plan: Plan | null) => void>();
+    const builder = renderPlanBuilder(grouped, onChange, new Map(), 75_000);
+    tap(builder, 'Read every row');
+    expect(screen(builder)).toEqual([
+      'Question 2',
+      'How do you group the rows?',
+      `( ) ${SORT} Sort, then group aggregate`,
+      `( ) ${HASH} Hash aggregate, then sort`,
+    ]);
+    expect(
+      [...(builder.querySelector('.answers')?.parentElement?.children ?? [])].slice(0, 2).map(text),
+    ).toEqual(['One group for each orders.customer_id.', 'The Optimizer guesses 75,000 groups']);
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    tap(builder, HASH);
+    expect(summary(builder)).toEqual([
+      'Read every row of orders Seq scan',
+      'Group the rows by orders.customer_id: put each row in its group’s bucket, then sort the groups Hash aggregate, then sort',
+    ]);
+    expect(onChange).toHaveBeenLastCalledWith({
+      first: { table: 'orders', access: 'seq' },
+      steps: [],
+      aggregate: 'hash',
+    });
+  });
+
+  it('leaves out a guess it does not have, and adds nothing to the other questions', () => {
+    const builder = renderPlanBuilder(grouped, undefined, new Map(), null);
+    expect(text(builder.querySelector('h3'))).toBe('How do you read orders?');
+    expect(builder.querySelector('.answers')?.previousElementSibling).toBeNull();
+    tap(builder, 'Read every row');
+    expect(builder.querySelector('.guess')).toBeNull();
+    const guessed = renderPlanBuilder(grouped, undefined, new Map(), 1);
+    expect(guessed.querySelector('.guess')).toBeNull();
+    tap(guessed, 'Read every row');
+    expect(text(guessed.querySelector('.guess'))).toBe('The Optimizer guesses 1 group');
+  });
+
+  it('says when the rows already come in order of the group', () => {
+    const builder = play(grouped, 'Stay in the index: jump by customer_id');
+    expect(answers(builder)).toEqual([
+      `( ) ${IN_ORDER} Group aggregate`,
+      `( ) ${HASH} Hash aggregate, then sort`,
+    ]);
+    tap(builder, IN_ORDER);
+    expect(summary(builder)[1]).toBe(
+      'Group the rows by orders.customer_id: count each run, the rows already come in order Group aggregate',
+    );
+  });
+
+  it('changes the words, and keeps the answer, when an earlier answer changes', () => {
+    const onChange = vi.fn<(plan: Plan | null) => void>();
+    const builder = renderPlanBuilder(grouped, onChange);
+    tap(builder, 'Stay in the index: jump by customer_id');
+    tap(builder, IN_ORDER);
+    click(builder, '.link-button', 'Change your plan');
+    expect(answers(builder)[0]).toBe(`(x) ${IN_ORDER} Group aggregate`);
+    click(builder, '.back-button', 'Back');
+    tap(builder, 'Read every row');
+    // The same aggregate now needs a sort, and the player sees it before the review.
+    expect(answers(builder)).toEqual([
+      `(x) ${SORT} Sort, then group aggregate`,
+      `( ) ${HASH} Hash aggregate, then sort`,
+    ]);
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    click(builder, '.run-button', 'Next');
+    expect(summary(builder)[1]).toBe(
+      'Group the rows by orders.customer_id: sort the rows, then count each run Sort, then group aggregate',
+    );
+    expect(onChange).toHaveBeenLastCalledWith({
+      first: { table: 'orders', access: 'seq' },
+      steps: [],
+      aggregate: 'sorted',
+    });
+  });
+
+  it('asks after the last join, and follows a change of the join and of the join order', () => {
+    const builder = play(joined([authorId]), 'authors', 'Read every row', 'Look each one up');
+    expect(screen(builder)[1]).toBe('How do you group the rows?');
+    // An index nested loop keeps the stored order of authors.
+    tap(builder, IN_ORDER);
+    expect(summary(builder)).toEqual([
+      'Read every row of authors Seq scan',
+      'Join books: look each one up Index nested loop through books_author_id_idx',
+      'Group the rows by authors.author_id: count each run, the rows already come in order Group aggregate',
+    ]);
+    const back = (times: number): void => {
+      click(builder, '.link-button', 'Change your plan');
+      for (let i = 0; i < times; i += 1) click(builder, '.back-button', 'Back');
+    };
+    // A hash join asks one more question and keeps no order.
+    back(1);
+    tap(builder, 'Match them in one pass');
+    tap(builder, 'Read every row');
+    expect(answers(builder)[0]).toBe(`(x) ${SORT} Sort, then group aggregate`);
+    click(builder, '.run-button', 'Next');
+    expect(summary(builder).at(-1)).toContain('sort the rows, then count each run');
+    // The other join order: books is in no order of author_id.
+    back(4);
+    expect(screen(builder)[1]).toBe('Which table do you start with?');
+    tap(builder, 'books');
+    tap(builder, 'Read every row');
+    tap(builder, 'Look each one up');
+    expect(answers(builder)[0]).toBe(`(x) ${SORT} Sort, then group aggregate`);
+    // A merge join returns the rows in order of the join column.
+    click(builder, '.back-button', 'Back');
+    tap(builder, 'Sort both sides and zip them');
+    click(builder, '.run-button', 'Next');
+    expect(answers(builder)[0]).toBe(`(x) ${IN_ORDER} Group aggregate`);
+  });
+
+  it('names two keys from two tables, and a key divided by a number', () => {
+    const level = joined([
+      { table: 'authors', column: 'country' },
+      { table: 'books', column: 'book_id', divideBy: 1000 },
+    ]);
+    const builder = play(level, 'authors', 'Read every row', 'Look each one up');
+    expect(text(builder.querySelector('.answers')?.previousElementSibling)).toBe(
+      'One group for each authors.country and books.book_id / 1000.',
+    );
+    tap(builder, HASH);
+    expect(summary(builder).at(-1)).toBe(
+      'Group the rows by authors.country and books.book_id / 1000: put each row in its group’s bucket, then sort the groups Hash aggregate, then sort',
+    );
+  });
+
+  it('disables the way that a lock forbids', () => {
+    const onChange = vi.fn<(plan: Plan | null) => void>();
+    const builder = renderPlanBuilder(
+      { ...grouped, locks: [{ kind: 'aggregate', method: 'hash' }] },
+      onChange,
+    );
+    tap(builder, 'Read every row');
+    expect(answers(builder)).toEqual([
+      `( ) locked ${SORT} Sort, then group aggregate Locked by this level`,
+      `(x) ${HASH} Hash aggregate, then sort`,
+    ]);
+    click(builder, '.run-button', 'Next');
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ aggregate: 'hash' }));
   });
 });
