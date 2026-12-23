@@ -43,7 +43,7 @@
     "@capacitor/android": "^8.6.2",
     "@capacitor/cli": "^8.7.1",
     "@capacitor/core": "^8.6.2",
-    "@capacitor/share": "^8.0.3",
+    "@capacitor/share": "^9.0.2",
     "@eslint/js": "^10.0.1",
     "@lhci/cli": "^0.17.0",
     "@playwright/test": "^1.65.2",
