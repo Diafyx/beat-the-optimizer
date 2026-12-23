@@ -6,7 +6,13 @@
 import { readFileSync } from 'node:fs';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parse } from 'yaml';
-import type { ColumnRef, JoinPredicate, Lock, Subquery } from '../src/engine/level.ts';
+import type {
+  ColumnRef,
+  JoinPredicate,
+  Lock,
+  StatisticsKind,
+  Subquery,
+} from '../src/engine/level.ts';
 import { connectedSets } from '../src/engine/validate.ts';
 
 export type Value = string | number;
@@ -49,6 +55,15 @@ export interface IndexSpec {
   readonly unique?: boolean;
 }
 
+/** Extended statistics on two or three columns of a table (ADR 0010). */
+export interface StatisticsSpec {
+  readonly name: string;
+  readonly columns: readonly string[];
+  readonly kinds: readonly StatisticsKind[];
+  /** Its own statistics target, if it sets one. */
+  readonly target?: number;
+}
+
 export interface TableSpec {
   readonly name: string;
   readonly rows: number;
@@ -56,6 +71,8 @@ export interface TableSpec {
   readonly order: string;
   readonly columns: readonly ColumnSpec[];
   readonly indexes: readonly IndexSpec[];
+  /** Its statistics objects, if it has any. */
+  readonly statistics?: readonly StatisticsSpec[];
 }
 
 /**
@@ -115,17 +132,21 @@ export interface Spec extends Dataset {
 export const hasTwoColumnIndex = ({ tables }: Pick<Dataset, 'tables'>): boolean =>
   tables.some(({ indexes }) => indexes.some(({ second }) => second !== undefined));
 
+/** Whether some table has a statistics object, so that the level is format 6 (ADR 0010). */
+export const hasStatistics = ({ tables }: Pick<Dataset, 'tables'>): boolean =>
+  tables.some(({ statistics }) => statistics !== undefined);
+
 /** The subquery that reads `table`, if one does. */
 export const subqueryOf = ({ subqueries }: LevelSpec, table: string): Subquery | undefined =>
   subqueries?.find((subquery) => subquery.table === table)?.kind;
 
 /**
  * Whether the level says which indexes cover the query, so that an index-only
- * scan is scored as one: with an index on two columns (ADR 0007, rule 5) or a
- * subquery (ADR 0008, rule 6).
+ * scan is scored as one: with an index on two columns (ADR 0007, rule 5), a
+ * subquery (ADR 0008, rule 6) or a statistics object (ADR 0010, rule 7).
  */
 export const scoresIndexOnly = (spec: Spec): boolean =>
-  hasTwoColumnIndex(spec) || spec.level.subqueries !== undefined;
+  hasTwoColumnIndex(spec) || spec.level.subqueries !== undefined || hasStatistics(spec);
 
 const schema = (name: string): object =>
   JSON.parse(readFileSync(new URL(`../schema/${name}`, import.meta.url), 'utf8')) as object;
@@ -277,6 +298,9 @@ function levelProblems(spec: Spec): string[] {
   if (level.limit !== undefined && hasTwoColumnIndex({ tables })) {
     found.push('A level with a LIMIT has no index on two columns');
   }
+  if (level.limit !== undefined && hasStatistics({ tables })) {
+    found.push('A level with a LIMIT has no statistics object');
+  }
   return [...found, ...subqueryProblems(spec)];
 }
 
@@ -287,6 +311,10 @@ function problems(spec: Spec): string[] {
   for (const name of repeated(tables)) found.push(`The table ${name} is defined more than once`);
   const indexes = spec.tables.flatMap((table) => table.indexes.map(({ name }) => name));
   for (const name of repeated(indexes)) found.push(`The index ${name} is defined more than once`);
+  const objects = spec.tables.flatMap(({ statistics = [] }) => statistics.map(({ name }) => name));
+  for (const name of repeated(objects)) {
+    found.push(`The statistics object ${name} is defined more than once`);
+  }
 
   spec.tables.forEach((table, t) => {
     const columns = table.columns.map(({ name }) => name);
@@ -303,6 +331,15 @@ function problems(spec: Spec): string[] {
         }
       }
       if (second === column) found.push(`The index ${name} is on ${column} twice`);
+    }
+    for (const { name, columns: on } of table.statistics ?? []) {
+      const where = `The statistics object ${name}`;
+      for (const column of on.filter((column) => !columns.includes(column))) {
+        found.push(`${where} is on ${column}, which is not a column of ${table.name}`);
+      }
+      for (const column of repeated(on)) {
+        found.push(`${where} has the column ${column} more than once`);
+      }
     }
     table.columns.forEach(({ name, values }, c) => {
       const where = `${table.name}.${name}`;

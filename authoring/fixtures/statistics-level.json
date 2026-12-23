@@ -1,0 +1,249 @@
+{
+  "format": 6,
+  "id": "oslo-in-sweden",
+  "title": "Oslo in Sweden",
+  "story": [
+    "A hand-written example of a level with statistics objects. It is not one of the game's levels.",
+    "List the lines of the orders from Oslo that a bad import put in Sweden."
+  ],
+  "sql": "SELECT orders.order_id, order_lines.item\nFROM orders\nJOIN order_lines ON order_lines.order_id = orders.order_id\nWHERE orders.city = 'Oslo'\n  AND orders.country = 'SE'",
+  "tables": [
+    {
+      "name": "orders",
+      "rows": 1100,
+      "filter": "city = 'Oslo' AND country = 'SE'",
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        {
+          "name": "city",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 7,
+            "mostCommon": [
+              { "value": "Stockholm", "frequency": 0.23181818 },
+              { "value": "Copenhagen", "frequency": 0.19454545 },
+              { "value": "Oslo", "frequency": 0.17545454 },
+              { "value": "Aarhus", "frequency": 0.13909091 },
+              { "value": "Bergen", "frequency": 0.10181818 },
+              { "value": "Gothenburg", "frequency": 0.083636366 },
+              { "value": "Helsinki", "frequency": 0.07363636 }
+            ],
+            "histogram": [],
+            "correlation": 0.18430343
+          }
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "stats": {
+            "nullFraction": 0,
+            "distinct": 4,
+            "mostCommon": [
+              { "value": "DK", "frequency": 0.33363637 },
+              { "value": "SE", "frequency": 0.31545454 },
+              { "value": "NO", "frequency": 0.27727273 },
+              { "value": "FI", "frequency": 0.07363636 }
+            ],
+            "histogram": [],
+            "correlation": 0.31220368
+          }
+        },
+        { "name": "priority", "type": "integer", "stats": null },
+        { "name": "ships_on", "type": "date", "stats": null }
+      ],
+      "indexes": [{ "name": "orders_city_idx", "column": "city", "covers": false }],
+      "statistics": [
+        {
+          "name": "orders_place",
+          "columns": ["country", "city"],
+          "kinds": ["dependencies", "mcv"],
+          "target": 4,
+          "dependencies": [
+            { "from": ["city"], "to": "country", "degree": 1 },
+            { "from": ["country"], "to": "city", "degree": 0.073636 }
+          ],
+          "mostCommon": [
+            {
+              "values": ["SE", "Stockholm"],
+              "frequency": 0.2318181818181818,
+              "baseFrequency": 0.07312809917355372
+            },
+            {
+              "values": ["DK", "Copenhagen"],
+              "frequency": 0.19454545454545455,
+              "baseFrequency": 0.06490743801652893
+            },
+            {
+              "values": ["NO", "Oslo"],
+              "frequency": 0.17545454545454545,
+              "baseFrequency": 0.048648760330578515
+            },
+            {
+              "values": ["DK", "Aarhus"],
+              "frequency": 0.1390909090909091,
+              "baseFrequency": 0.04640578512396694
+            }
+          ]
+        },
+        {
+          "name": "orders_shipping",
+          "columns": ["priority", "ships_on"],
+          "kinds": ["mcv"],
+          "target": null,
+          "dependencies": null,
+          "mostCommon": [
+            {
+              "values": [2, "2026-03-02"],
+              "frequency": 0.5381818181818182,
+              "baseFrequency": 0.5330909090909092
+            },
+            {
+              "values": [2, "2026-03-09"],
+              "frequency": 0.26181818181818184,
+              "baseFrequency": 0.26690909090909093
+            },
+            {
+              "values": [1, "2026-03-02"],
+              "frequency": 0.12818181818181817,
+              "baseFrequency": 0.1332727272727273
+            },
+            {
+              "values": [1, "2026-03-09"],
+              "frequency": 0.07181818181818182,
+              "baseFrequency": 0.06672727272727273
+            }
+          ]
+        },
+        {
+          "name": "orders_place_priority",
+          "columns": ["city", "country", "priority"],
+          "kinds": ["dependencies"],
+          "target": null,
+          "dependencies": [
+            { "from": ["city"], "to": "country", "degree": 1 },
+            { "from": ["country"], "to": "city", "degree": 0.073636 },
+            { "from": ["city", "priority"], "to": "country", "degree": 1 },
+            { "from": ["country", "priority"], "to": "city", "degree": 0.073636 }
+          ],
+          "mostCommon": null
+        }
+      ]
+    },
+    {
+      "name": "order_lines",
+      "rows": 5500,
+      "filter": null,
+      "storedOrder": null,
+      "columns": [
+        { "name": "order_id", "type": "integer", "stats": null },
+        { "name": "item", "type": "text", "stats": null }
+      ],
+      "indexes": [{ "name": "order_lines_order_id_idx", "column": "order_id", "covers": false }]
+    }
+  ],
+  "joins": [
+    {
+      "left": { "table": "orders", "column": "order_id" },
+      "right": { "table": "order_lines", "column": "order_id" }
+    }
+  ],
+  "orderBy": null,
+  "locks": [],
+  "cardinalities": {
+    "scans": [
+      {
+        "table": "orders",
+        "filtered": 2,
+        "indexes": [{ "index": "orders_city_idx", "matched": 193 }]
+      },
+      {
+        "table": "order_lines",
+        "filtered": 5500,
+        "indexes": [{ "index": "order_lines_order_id_idx", "matched": 5500 }]
+      }
+    ],
+    "joins": [{ "tables": ["orders", "order_lines"], "rows": 5 }],
+    "lookups": [{ "outer": ["orders"], "index": "order_lines_order_id_idx", "fetched": 5 }]
+  },
+  "optimizer": {
+    "postgres": "18.7",
+    "settings": {
+      "autovacuum": "off",
+      "cpu_index_tuple_cost": "0.005",
+      "cpu_operator_cost": "0.0025",
+      "cpu_tuple_cost": "0.01",
+      "default_statistics_target": "10000",
+      "effective_cache_size": "4GB",
+      "jit": "off",
+      "max_parallel_workers_per_gather": "0",
+      "random_page_cost": "4",
+      "seq_page_cost": "1",
+      "work_mem": "4MB"
+    },
+    "plan": {
+      "first": { "table": "order_lines", "access": "seq" },
+      "steps": [
+        {
+          "join": "hash",
+          "scan": { "table": "orders", "access": "index", "index": "orders_city_idx" }
+        }
+      ]
+    },
+    "explain": {
+      "nodeType": "Hash Join",
+      "relation": null,
+      "index": null,
+      "estimatedRows": 305,
+      "estimatedCost": 125.95,
+      "children": [
+        {
+          "nodeType": "Seq Scan",
+          "relation": "order_lines",
+          "index": null,
+          "estimatedRows": 5500,
+          "estimatedCost": 85,
+          "children": []
+        },
+        {
+          "nodeType": "Hash",
+          "relation": null,
+          "index": null,
+          "estimatedRows": 61,
+          "estimatedCost": 16.51,
+          "children": [
+            {
+              "nodeType": "Bitmap Heap Scan",
+              "relation": "orders",
+              "index": null,
+              "estimatedRows": 61,
+              "estimatedCost": 16.51,
+              "children": [
+                {
+                  "nodeType": "Bitmap Index Scan",
+                  "relation": null,
+                  "index": "orders_city_idx",
+                  "estimatedRows": 193,
+                  "estimatedCost": 5.6,
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "costs": {
+    "best": 805,
+    "optimizer": 11779,
+    "bestPlan": {
+      "first": { "table": "orders", "access": "index", "index": "orders_city_idx" },
+      "steps": [
+        { "join": "indexNestedLoop", "table": "order_lines", "index": "order_lines_order_id_idx" }
+      ]
+    }
+  },
+  "explanation": ["Written after the first authoring run, from what PostgreSQL estimated."]
+}

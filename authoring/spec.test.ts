@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse, stringify } from 'yaml';
-import { dayNumber, hasTwoColumnIndex, parseSpec, scoresIndexOnly, subqueryOf } from './spec.ts';
+import {
+  dayNumber,
+  hasStatistics,
+  hasTwoColumnIndex,
+  parseSpec,
+  scoresIndexOnly,
+  subqueryOf,
+} from './spec.ts';
 
 const exampleText = readFileSync(new URL('fixtures/example-spec.yaml', import.meta.url), 'utf8');
 
@@ -422,6 +429,87 @@ describe('parseSpec with subqueries (ADR 0008)', () => {
     expect(() => parseSpec(stringify(spec))).toThrow(
       new Error('Invalid level spec:\n  A level with a LIMIT has no subquery'),
     );
+  });
+});
+
+describe('parseSpec with statistics objects (ADR 0010)', () => {
+  const place = { name: 'customers_place', columns: ['city', 'country'], kinds: ['dependencies'] };
+  /** The example spec with these statistics objects on customers. */
+  const withObjects = (...objects: object[]): string =>
+    variant([...customers, 'statistics'], objects);
+  const rejects = (text: string, ...found: string[]) => {
+    expect(() => parseSpec(text)).toThrow(
+      new Error(`Invalid level spec:\n${found.map((problem) => `  ${problem}`).join('\n')}`),
+    );
+  };
+
+  it('reads each object, and scores index-only scans with one', () => {
+    const objects = [place, { ...place, name: 'other', kinds: ['mcv', 'dependencies'], target: 1 }];
+    const spec = parseSpec(withObjects(...objects));
+    expect(spec.tables.map(({ statistics }) => statistics)).toEqual([objects, undefined]);
+    expect([hasStatistics(spec), scoresIndexOnly(spec)]).toEqual([true, true]);
+    expect(hasStatistics(parseSpec(exampleText))).toBe(false);
+  });
+
+  it('accepts three columns and the largest target', () => {
+    const wide = { ...place, columns: ['name', 'city', 'country'], target: 10_000 };
+    expect(parseSpec(withObjects(wide)).tables[0]?.statistics).toEqual([wide]);
+  });
+
+  const AT = 'spec/tables/0/statistics/0';
+  it.each<[string, object, string[]]>([
+    [
+      'a column of another table',
+      { columns: ['city', 'amount'] },
+      ['The statistics object customers_place is on amount, which is not a column of customers'],
+    ],
+    [
+      'a repeated column',
+      { columns: ['city', 'country', 'city'] },
+      ['The statistics object customers_place has the column city more than once'],
+    ],
+    ['one column', { columns: ['city'] }, [`${AT}/columns must NOT have fewer than 2 items`]],
+    [
+      'four columns',
+      { columns: ['customer_id', 'name', 'city', 'country'] },
+      [`${AT}/columns must NOT have more than 3 items`],
+    ],
+    ['no kinds', { kinds: undefined }, [`${AT} must have required property 'kinds'`]],
+    ['an empty list of kinds', { kinds: [] }, [`${AT}/kinds must NOT have fewer than 1 items`]],
+    [
+      'a repeated kind',
+      { kinds: ['mcv', 'mcv'] },
+      [`${AT}/kinds must NOT have duplicate items (items ## 0 and 1 are identical)`],
+    ],
+    [
+      'the kind ndistinct',
+      { kinds: ['ndistinct'] },
+      [`${AT}/kinds/0 must be equal to one of the allowed values`],
+    ],
+    ['a target of 0', { target: 0 }, [`${AT}/target must be >= 1`]],
+    ['a target above 10,000', { target: 10_001 }, [`${AT}/target must be <= 10000`]],
+  ])('rejects %s', (_, change, found) => {
+    rejects(withObjects({ ...place, ...change }), ...found);
+  });
+
+  it('rejects an empty list of statistics objects', () => {
+    rejects(withObjects(), 'spec/tables/0/statistics must NOT have fewer than 1 items');
+  });
+
+  it('rejects a repeated name, on one table or on two', () => {
+    const repeated = 'The statistics object customers_place is defined more than once';
+    rejects(withObjects(place, place), repeated);
+    const spec = parse(withObjects(place)) as { tables: Record<string, unknown>[] };
+    Object.assign(spec.tables[1] ?? {}, {
+      statistics: [{ ...place, columns: ['amount', 'currency'] }],
+    });
+    rejects(stringify(spec), repeated);
+  });
+
+  it('rejects a statistics object with a LIMIT', () => {
+    const spec = parse(withObjects(place)) as { level: Record<string, unknown> };
+    spec.level['limit'] = 5;
+    rejects(stringify(spec), 'A level with a LIMIT has no statistics object');
   });
 });
 

@@ -38,13 +38,14 @@ every level's data.
 
 ### Tables
 
-| Field     | Type             | Meaning                                                                                                 |
-| --------- | ---------------- | ------------------------------------------------------------------------------------------------------- |
-| `name`    | name             | Table name                                                                                              |
-| `rows`    | integer          | Number of rows, 1 to 3,000,000                                                                          |
-| `order`   | name             | `shuffled`, or a column: rows are inserted in ascending order of it (ties keep their order)             |
-| `columns` | array of columns | Each with `name`, `type` (`integer`, `bigint`, `text` or `date`) and `values`                           |
-| `indexes` | array of indexes | Each with `name`, `column`, for an index on two columns `second`, and for a unique index `unique: true` |
+| Field        | Type             | Meaning                                                                                                 |
+| ------------ | ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `name`       | name             | Table name                                                                                              |
+| `rows`       | integer          | Number of rows, 1 to 3,000,000                                                                          |
+| `order`      | name             | `shuffled`, or a column: rows are inserted in ascending order of it (ties keep their order)             |
+| `columns`    | array of columns | Each with `name`, `type` (`integer`, `bigint`, `text` or `date`) and `values`                           |
+| `indexes`    | array of indexes | Each with `name`, `column`, for an index on two columns `second`, and for a unique index `unique: true` |
+| `statistics` | array, optional  | The table's statistics objects: see [Statistics objects](#statistics-objects)                           |
 
 An index with `second` is on `(column, second)`, in that order, and makes the
 level file format 3 ([ADR 0007](adr/0007-score-two-column-indexes.md)):
@@ -59,6 +60,33 @@ read, and whether it covers the query, so the spec doesn't say.
 Text columns used as `order` sort by character code, as in the `C` collation.
 At the authoring statistics target, `ANALYZE` reads up to 3,000,000 rows, so
 the row limit keeps every table's statistics exact.
+
+### Statistics objects
+
+`statistics` lists the statistics objects that `CREATE STATISTICS` makes on the
+table, at least one. The level file is then format 6
+([ADR 0010](adr/0010-show-extended-statistics.md)):
+
+```yaml
+statistics:
+  - name: orders_place
+    columns: [city, country]
+    kinds: [dependencies, mcv]
+    target: 4
+```
+
+| Field     | Type                           | Meaning                                                                                                |
+| --------- | ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `name`    | name                           | The object's name, unique in the spec                                                                  |
+| `columns` | 2 or 3 column names            | Different columns of the table                                                                         |
+| `kinds`   | `dependencies`, `mcv` or both  | What `ANALYZE` collects: how far columns decide each other, and the most common combinations of values |
+| `target`  | integer, 1 to 10,000, optional | The object's own statistics target, which caps its list of combinations                                |
+
+`kinds` is required. Without it, PostgreSQL would also build `ndistinct`, which
+levels don't have. Statistics on expressions aren't supported either.
+
+An `afterAnalyze` statement that changes rows leaves these statistics as they
+were, so they go stale like the statistics of the columns.
 
 ### Values
 
@@ -211,7 +239,11 @@ Loading a spec checks the schema, then:
 - `level.joins` connect every table as a tree of joined pairs, so 1 table has
   none, 2 have 1, 3 have 2 and 4 have 3. Each pair is joined on one column,
   or on two different ones, but only one with a `limit`;
-- a level with a `limit` has no index on two columns and no subquery;
+- a statistics object names two or three different columns of its table, has at
+  least one of the two kinds and no kind twice, and has a `target` from 1 to
+  10,000 if any. Its name is unique among the statistics objects of the spec;
+- a level with a `limit` has no index on two columns, no subquery and no
+  statistics object;
 - each of `subqueries` names a different table, joined to exactly one other
   table, which no subquery reads. `select` and `orderBy` don't name it.
 
@@ -221,9 +253,10 @@ Loading a spec checks the schema, then:
 two files for `psql`:
 
 - `load.sql` creates each table, with every column `NOT NULL`, copies its rows
-  in insert order with `COPY … FROM stdin`, then builds its indexes. Only the
-  indexes in the spec are created: a `reference` is not declared as a foreign
-  key, so PostgreSQL does not use it in join estimates.
+  in insert order with `COPY … FROM stdin`, builds its indexes, then creates its
+  statistics objects, with `ALTER STATISTICS … SET STATISTICS` for a `target`.
+  Only the indexes in the spec are created: a `reference` is not declared as a
+  foreign key, so PostgreSQL does not use it in join estimates.
 - `after-analyze.sql` holds the `afterAnalyze` statements, each ending in a
   semicolon.
 
@@ -232,21 +265,23 @@ value with no mapping, or if the column a `follows` reference points to
 repeats a value.
 
 The authoring pipeline runs `load.sql`, then `ANALYZE`, then
-`after-analyze.sql`. If some index has two columns, or the query has a
-subquery, it runs `VACUUM ANALYZE` instead, so that an index-only scan visits only pages that `afterAnalyze`
-changed. A unique index on repeated values, or repeated pairs of them, fails
-before anything is written.
+`after-analyze.sql`. If some index has two columns, the query has a subquery or a
+table has a statistics object, it runs `VACUUM ANALYZE` instead, so that an
+index-only scan visits only pages that `afterAnalyze` changed. A unique index on
+repeated values, or repeated pairs of them, fails before anything is written.
 
 ## Authoring
 
 `npm run author-level` writes `levels/<name>.json` for each
-`levels/specs/<name>.yaml`, and the six example levels in `authoring/fixtures/`
+`levels/specs/<name>.yaml`, and the seven example levels in `authoring/fixtures/`
 from their specs, so that changes to the pipeline run against PostgreSQL even
 without levels. `limit-spec.yaml` has a `LIMIT`; a unit test measures its
 stops on the generated rows too, and compares them with the ones PostgreSQL
 measured in `limit-level.json`. `two-column-index-spec.yaml` has indexes on two
 columns, `exists-spec.yaml` an `EXISTS` and `not-exists-spec.yaml` a
 `NOT EXISTS`, and unit tests compare their counts in the same way.
+`statistics-spec.yaml` has statistics objects, and a unit test works them out
+again from the generated rows.
 `star-spec.yaml` has four tables. It fails if a level file in `levels/` has no spec. It needs
 PostgreSQL, so it runs only in CI, through `psql` with the `PG*` environment
 variables of a superuser. It:
@@ -256,9 +291,9 @@ variables of a superuser. It:
 2. for each spec, drops and recreates the schema `authoring`, and loads
    `load.sql` there;
 3. runs `ANALYZE` on the tables, then `after-analyze.sql`. In a level with an
-   index on two columns or a subquery, it runs `CHECKPOINT` and `VACUUM ANALYZE` instead of
-   `ANALYZE`. `VACUUM` doesn't mark a page as visible while a checkpoint writes
-   it, so authoring fails if a page with rows is left unmarked;
+   index on two columns, a subquery or a statistics object, it runs `CHECKPOINT`
+   and `VACUUM ANALYZE` instead of `ANALYZE`. `VACUUM` doesn't mark a page as
+   visible while a checkpoint writes it, so authoring fails if a page with rows is left unmarked;
 4. reads the PostgreSQL version, the settings, the statistics of the
    `level.stats` columns, `EXPLAIN (FORMAT JSON)` of the level's query, and the
    true counts. With a `LIMIT`, it then measures each stop that
@@ -274,7 +309,10 @@ variables of a superuser. It:
    With a subquery, it counts what
    [ADR 0008](adr/0008-score-exists-and-not-exists.md), rule 8 lists. Window
    functions find each outer row's first match: in storage order for `compared`,
-   and in index order for `fetched`;
+   and in index order for `fetched`.
+   With statistics objects, it reads what `ANALYZE` built for each one from
+   `pg_statistic_ext_data`: see
+   [What PostgreSQL stores for a statistics object](#what-postgresql-stores-for-a-statistics-object);
 5. builds the level in [`authoring/level.ts`](../authoring/level.ts), with
    costs from the engine, fails if it breaks any rule of the
    [level format](level-format.md), and writes it formatted by Prettier.
@@ -303,19 +341,36 @@ A table inserted in order of a column is stored in that order, its
 `storedOrder`. An `afterAnalyze` statement that updates rows moves them, so a
 level should not rely on both.
 
+### What PostgreSQL stores for a statistics object
+
+- PostgreSQL keeps an object's columns in the order of the table, whatever order
+  the spec has. The level file has them in the order of the spec, and the
+  `values` of each combination in the same order.
+- Dependencies come with column numbers and a degree with six decimals, such as
+  `{"2 => 3": 1.000000}`. The pipeline puts the column names in. PostgreSQL
+  leaves out a dependency whose degree is 0, so with the kind `dependencies` the
+  list can be empty.
+- `pg_mcv_list_items()` gives every value as text. The pipeline writes a value of
+  an `integer` or `bigint` column as a number, as in a column's `stats`.
+- Combinations are in PostgreSQL's order, the most common first. For equal
+  counts, PostgreSQL's sort decides which comes first, and which ones a `target`
+  leaves out. It gives the same order on every run, but the order means nothing,
+  so a level shouldn't rest on it.
+
 ### When PostgreSQL reads an index in another way
 
-In a level with an index on two columns or a subquery, the model scores an index
-that covers the query as index-only, and every other index as one that visits the table for
-each match. Authoring fails with `PostgreSQL reads … through …, but the level
-scores it as …` if PostgreSQL's plan does something else:
+In a level with an index on two columns, a subquery or a statistics object, the
+model scores an index that covers the query as index-only, and every other index
+as one that visits the table for each match. Authoring fails with
+`PostgreSQL reads … through …, but the level scores it as …` if PostgreSQL's plan does something else:
 
 - A Bitmap Heap Scan on an index that covers the query always visits the table.
   This should be rare: the pipeline has just run `VACUUM`, so the planner expects
   an index-only scan to skip the table. Make the query need a column the index
   doesn't have, or drop the index.
-- An Index Only Scan in a level with one-column indexes only, and no subquery, has
-  no rule to score it. Add a column to `select` that the index doesn't have.
+- An Index Only Scan in a level with one-column indexes only, no subquery and no
+  statistics object has no rule to score it. Add a column to `select` that the
+  index doesn't have.
 
 Authoring also fails if an index nested loop's lookup would have to search in
 many places of the index (rule 7): its first column needs a join predicate or an
